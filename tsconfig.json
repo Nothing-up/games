@@ -8,7 +8,7 @@
     "outDir": "./dist",
     "strict": false,
     "skipLibCheck": true,
-    "noEmitOnError": false
+    "noEmitOnError": true
   },
-  "include": ["index.ts", "src/**/*.ts"]
+  "include": ["index.ts", "src/**/*.ts", "src/env.d.ts"]
 }

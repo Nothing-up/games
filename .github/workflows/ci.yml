@@ -19,7 +19,9 @@ jobs:
           version: 11
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .node-version
       - run: pnpm install
+      - name: Typecheck all game modules
+        run: pnpm run typecheck
       - name: Run all game engine & cartridge tests
         run: node --test 'tests/**/*.test.ts'

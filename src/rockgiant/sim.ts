@@ -42,169 +42,127 @@ import { assistScale, type AssistLevel } from '../engine/assist.ts';
 import { DRAGON, hitDragon, isDown, newDragon, punchDragon, tryPull, updateDragon, type Dragon, type DragonOps } from './dragon.ts';
 import type { Level as CustomLevel } from './level.ts';
 import { GIANT_NAME } from './name.ts';
+import { mulberry32Value } from '../engine/rng.ts';
+import {
+  ARENA_L,
+  ARENA_R,
+  BELL_RANGE,
+  BELL_TIME,
+  BOSS_H,
+  BOSS_W,
+  CHAIN_GAP,
+  CHARGE_TIME,
+  DT,
+  GATE_ALARM,
+  GATE_HP,
+  GATE_X,
+  GIANT_H,
+  GIANT_W,
+  GROUND,
+  LEVEL_W,
+  MOVES,
+  NO_KEYS,
+  PAR_TIME,
+  POWERS,
+  PULLS,
+  RUNS,
+  SHIELD_TIRES,
+  SIZES,
+  SKIN_IDS,
+  SPEED_PAR,
+  THING_GATE,
+  TOWN_PIECES,
+  UPGRADES,
+  VIEW_H,
+  VIEW_W,
+  stars,
+  type Boss,
+  type BossAction,
+  type Building,
+  type BuildingKind,
+  type Foe,
+  type FoeKind,
+  type Game,
+  type GameEvent,
+  type Gem,
+  type Giant,
+  type Keys,
+  type Level,
+  type Move,
+  type Phase,
+  type Piece,
+  type PieceKind,
+  type RunId,
+  type Shot,
+  type SkinId,
+  type Stars,
+  type Thing,
+  type ThingKind,
+  type UpgradeId,
+  type Wave,
+} from './simTypes.ts';
+export {
+  ARENA_L,
+  ARENA_R,
+  BELL_RANGE,
+  BELL_TIME,
+  BOSS_H,
+  BOSS_W,
+  CHAIN_GAP,
+  CHARGE_TIME,
+  DT,
+  GATE_ALARM,
+  GATE_HP,
+  GATE_X,
+  GIANT_H,
+  GIANT_W,
+  GROUND,
+  LEVEL_W,
+  MOVES,
+  NO_KEYS,
+  PAR_TIME,
+  POWERS,
+  PULLS,
+  RUNS,
+  SHIELD_TIRES,
+  SIZES,
+  SKIN_IDS,
+  SPEED_PAR,
+  THING_GATE,
+  TOWN_PIECES,
+  UPGRADES,
+  VIEW_H,
+  VIEW_W,
+  stars,
+  type Boss,
+  type BossAction,
+  type Building,
+  type BuildingKind,
+  type Foe,
+  type FoeKind,
+  type Game,
+  type GameEvent,
+  type Gem,
+  type Giant,
+  type Keys,
+  type Level,
+  type Move,
+  type Phase,
+  type Piece,
+  type PieceKind,
+  type RunId,
+  type Shot,
+  type SkinId,
+  type Stars,
+  type Thing,
+  type ThingKind,
+  type UpgradeId,
+  type Wave,
+} from './simTypes.ts';
 
-export const VIEW_W = 1280;
-export const VIEW_H = 720;
-export const GROUND = 610;
-export const ARENA_L = 4300;
-export const ARENA_R = ARENA_L + VIEW_W;
-export const LEVEL_W = ARENA_R;
-export const GIANT_W = 100;
-export const GIANT_H = 180;
-export const BOSS_W = 190;
-export const BOSS_H = 290;
-export const DT = 1 / 60;
 const GRAV = 1500;
 
-export interface Keys { left: boolean; right: boolean; jump: boolean; punch: boolean; grab: boolean; hide: boolean; skin: boolean }
-export const NO_KEYS: Keys = { left: false, right: false, jump: false, punch: false, grab: false, hide: false, skin: false };
-
-export type Phase = 'town' | 'boss' | 'won' | 'lost';
-
-export interface Giant {
-  x: number; y: number; vx: number; vy: number; face: 1 | -1; onGround: boolean;
-  hp: number; max: number; energy: number; invisible: boolean;
-  holding: Thing | null; punchT: number; punchHit: boolean; throwT: number; hurtT: number; walk: number;
-  /** The punch under way: jab, cross and slam chain when pressed quickly; a held-and-released punch is charged. */
-  move: Move; chain: number; chainT: number; chargeT: number;
-  /** Diving down in a ground-pound (punch in the air). */
-  pound: boolean;
-}
-export type Move = 'jab' | 'cross' | 'slam' | 'charge';
-/** Each punch: how far it reaches, how hard it hits a building and the Colossus, how long it takes, and when it lands. */
-export const MOVES: Record<Move, { reach: number; building: number; boss: number; dur: number; at: number }> = {
-  jab: { reach: 140, building: 1, boss: 3, dur: 0.34, at: 0.13 },
-  cross: { reach: 150, building: 1, boss: 3, dur: 0.34, at: 0.13 },
-  slam: { reach: 170, building: 2, boss: 5, dur: 0.48, at: 0.2 },
-  charge: { reach: 210, building: 3, boss: 9, dur: 0.45, at: 0.18 },
-};
-/** Press again within this many seconds of a punch landing to chain the next. */
-export const CHAIN_GAP = 0.55;
-/** Hold punch this long, then let go, for a charged punch. */
-export const CHARGE_TIME = 0.6;
-export type BuildingKind = 'house' | 'tall' | 'tower' | 'market' | 'gate' | 'wall' | 'keep';
-/** The town (the Clockwork Colossus) or the castle on the hill (the dragon). */
-export type Level = 'town' | 'castle';
-export interface Building {
-  id: number; kind: BuildingKind; x: number; w: number; h: number; hp: number; max: number; hitT: number; downT: number;
-  /** The market square's bell tower: seconds the giant has been seen near it, and whether the alarm has rung. */
-  bell?: { seen: number; rung: boolean };
-  /** Which way it fell (a tall house or tower topples away from the giant), for the drawing. */
-  fell?: 1 | -1;
-}
-export type ThingKind = 'rock' | 'barrel' | 'cart' | 'cannon' | 'soldier' | 'hay';
-/** The set pieces along the street: toys of the town and the castle. `x` is the middle. */
-export type PieceKind = 'windmill' | 'bridge' | 'fountain' | 'catapult';
-export interface Piece {
-  id: number; kind: PieceKind; x: number; w: number; hp: number; max: number; hitT: number; downT: number;
-  /** The windmill's sails: how fast they turn, and where they are. */
-  spin: number; angle: number;
-  /** The catapult: which way it shoots (-1 at the giant; 1 once he has turned it on the castle), and its reload. */
-  face: 1 | -1; cool: number;
-  /** The catapult sits on a wall: the wall's id, and its height off the ground (0 once the wall has fallen). */
-  on: number; y: number;
-}
-/** The drawbridge: pulls on its chains so far (three bring it down). */
-export const PULLS = 3;
-
-/** What the gems eaten this play can buy on the card between the stages (one each game). */
-export type UpgradeId = 'stomp' | 'sneak' | 'throw' | 'strength';
-export const UPGRADES: { id: UpgradeId; name: string; say: string; cost: number }[] = [
-  { id: 'stomp', name: 'Big Stomp', say: 'Stomps and ground-pounds reach much further', cost: 6 },
-  { id: 'sneak', name: 'Long Sneak', say: 'Stay invisible nearly twice as long', cost: 6 },
-  { id: 'throw', name: 'Mighty Throw', say: 'Thrown things hit half as hard again', cost: 10 },
-  { id: 'strength', name: 'Rock Heart', say: 'More strength: 140 instead of 100', cost: 10 },
-];
-/** Challenge runs, picked on the title (each has its own badge in the gem jar). */
-export type RunId = 'normal' | 'throws' | 'unseen' | 'speed';
-export const RUNS: { id: RunId; name: string; say: string }[] = [
-  { id: 'normal', name: 'Normal', say: 'The whole game, your way' },
-  { id: 'throws', name: 'Throws only', say: 'Punches break nothing: throw everything!' },
-  { id: 'unseen', name: 'Never seen', say: 'Sneak past the bell: never ring the alarm' },
-  { id: 'speed', name: 'Speed run', say: 'Win the whole game in under 6:00' },
-];
-/** The speed run's target for the whole game, in seconds. */
-export const SPEED_PAR = 360;
-export interface Thing {
-  id: number; kind: ThingKind; x: number; y: number; vx: number; vy: number; r: number;
-  state: 'ground' | 'held' | 'flying'; harmful: boolean; angle: number; spin: number; dead: boolean;
-  /** A soldier being carried or thrown: which kind of soldier he is, so he runs off as himself when he lands. */
-  from?: FoeKind;
-  /** Sent flying by a punch rather than thrown: it skittles soldiers, but hits armour, shields and the gate like a fist. */
-  punched?: boolean;
-}
-export type FoeKind = 'pike' | 'musket' | 'cannon';
-export interface Foe {
-  id: number; kind: FoeKind; x: number; y: number; vx: number; vy: number; state: 'march' | 'flying' | 'flee'; cool: number; face: 1 | -1; t: number; dead: boolean; pokeT: number; frozen: number;
-  /** A lookout up on a roof or a church tower: the building's id. Punches cannot reach him. */
-  perch?: number;
-  /** A pikeman of the shield wall: punches from the front clang off; he is slow to turn round. */
-  shield?: boolean; turnT?: number;
-  /** Punches the shield has stopped: after enough their arms tire and the wall breaks up (nobody is stuck for ever). */
-  clangs?: number;
-  /** Fell in the stream: swimming for the bank. */
-  swim?: boolean;
-}
-export interface Shot { id: number; kind: 'bullet' | 'ball' | 'bossball'; x: number; y: number; vx: number; vy: number; dmg: number; dead: boolean }
-export interface Gem { id: number; x: number; y: number; vy: number; t: number; dead: boolean }
-export interface Wave { x: number; dir: 1 | -1; t: number; hit: boolean; dead: boolean }
-export type BossAction = 'enter' | 'roar' | 'walk' | 'aim' | 'rest' | 'crouch' | 'leap' | 'swipe' | 'stun' | 'fall';
-export interface Boss {
-  x: number; y: number; vx: number; vy: number; face: 1 | -1; hp: number; max: number;
-  action: BossAction; t: number; dur: number; shots: number; lastSeen: number; aimX: number;
-  hurtT: number; stagger: number; angry: boolean; struck: boolean;
-  /** Seconds the clock-face chest stays open: hits do double damage while it is. */
-  open: number;
-  /** Wound up: the last quarter of the fight, faster. */
-  frantic: boolean;
-  /** Armour plates left: punches clang off them (unless the clock is open); each thrown thing knocks one off. */
-  plates: number;
-  /** The swipe under way hit the giant: a swing that lands does not leave it off balance (only a dodged one does). */
-  connected?: boolean;
-  /** Where a leap will come down, chosen as it crouches. */
-  leapX: number;
-}
-export interface GameEvent { type: string; x: number; y: number; big?: number }
-
-export interface Game {
-  t: number; phase: Phase; seed: number; nextId: number;
-  giant: Giant; buildings: Building[]; things: Thing[]; foes: Foe[]; shots: Shot[]; gems: Gem[]; waves: Wave[];
-  boss: Boss | null; cam: number; spawnT: number; rockT: number; prev: Keys; events: GameEvent[];
-  smashed: number; gemsEaten: number; shake: number; banner: { text: string; t: number } | null;
-  /** The giant's skin, and the skins open to this play (the skin key cycles through them). */
-  skin: SkinId; skins: SkinId[];
-  /** Lava's fires on the street: seconds left each burns. */
-  fires: { x: number; t: number }[];
-  /** Houses smashed close together: how many in a row, and when the last fell. */
-  combo: { n: number; t: number; best: number };
-  /** Damage taken in the town (the sneaky star), and how many houses there were to smash (the smash star). */
-  townHurt: number; houses: number;
-  reachedBoss: boolean; endT: number;
-  /** Help after losses in a row (engine/assist.ts): 0 none to 3 the most; softer hits. */
-  assist: AssistLevel;
-  level: Level;
-  /** The castle's boss, in place of the Colossus. */
-  dragon: Dragon | null;
-  /** The set pieces along the street. */
-  pieces: Piece[];
-  /** Times the alarm bell rang this play; pulls on the drawbridge's chains. */
-  alarms: number; pulls: number;
-  /** The challenge run, and the upgrade bought on the card between the stages. */
-  run: RunId; upgrade: UpgradeId | null;
-  /** The new things already taught with a banner this play (each is taught once). */
-  taught: string[];
-  /**
-   * A level the player made himself in the level maker (level.ts), and the boss he picked for its end: the town's
-   * Colossus or the castle's dragon. Null for the game's own town and castle.
-   */
-  custom: boolean; bossKind: 'colossus' | 'dragon';
-  /** Today's surprise (days.ts), from the variant: gem day is a rule; the hats and the rainbow roofs only decorate. */
-  day: string | null;
-}
-
 // ---- small helpers -----------------------------------------------------------------------------------------------
-import { mulberry32Value } from '../engine/rng.ts';
-
 function rand(g: Game): number {
   g.seed = (g.seed + 0x6d2b79f5) | 0;
   return mulberry32Value(g.seed);
@@ -221,63 +179,19 @@ function teach(g: Game, id: string, text: string, x: number) {
   emit(g, 'teach', x, 0);
 }
 
-export const SIZES: Record<Exclude<BuildingKind, 'gate'>, { w: number; h: number; hp: number }> = {
-  // smaller than the giant (180 tall), so he towers over the town; only the church towers reach past his head
-  house: { w: 130, h: 110, hp: 3 },
-  tall: { w: 105, h: 165, hp: 5 },
-  tower: { w: 88, h: 235, hp: 6 },
-  market: { w: 165, h: 80, hp: 2 },
-  // the castle on the hill: stone walls and square keeps
-  wall: { w: 160, h: 150, hp: 4 },
-  keep: { w: 115, h: 210, hp: 6 },
-};
-export const GATE_X = ARENA_L - 200;
 const THING_R: Record<ThingKind, number> = { rock: 26, barrel: 20, cart: 28, cannon: 24, soldier: 22, hay: 34 };
 /** How hard each thing hits the Colossus. */
 const THING_DMG: Record<ThingKind, number> = { rock: 12, barrel: 8, cart: 10, cannon: 16, soldier: 6, hay: 14 };
-/** How hard each thing hits the town's iron-bound gate: far harder than a fist (a punch does half its usual). */
-export const THING_GATE: Record<ThingKind, number> = { rock: 3, barrel: 3, cart: 6, cannon: 6, soldier: 2, hay: 9 };
-/** The town gate's strength, and how much stronger the alarm bars it. */
-export const GATE_HP = 18, GATE_ALARM = 6;
 /** A fist on the town gate does this much of its usual. */
 const GATE_PUNCH = 0.5;
-/** The alarm bell: seen within this far of it for this long, and it rings. */
-export const BELL_RANGE = 420, BELL_TIME = 0.7;
-/** Punches a shield stops before the wall's arms tire and it breaks up. */
-export const SHIELD_TIRES = 12;
 /** The stomp's reach and the ground-pound's (the Big Stomp upgrade reaches further). */
 const stompR = (g: Game) => (g.upgrade === 'stomp' ? 270 : 170);
 const poundR = (g: Game) => (g.upgrade === 'stomp' ? 400 : 280);
 const throwK = (g: Game) => (g.upgrade === 'throw' ? 1.5 : 1);
-/** Where the set pieces stand in the town (their middles), kept clear of houses. */
-export const TOWN_PIECES = { windmill: 1080, bridge: 1900, fountain: 2600, bell: 2790, hay: 3560 };
 /** The street the set pieces need clear of houses: [left, right]. */
 const CLEAR: [number, number][] = [[990, 1180], [1780, 2020], [2520, 2860], [3500, 3640]];
-
-export type SkinId = 'stone' | 'lava' | 'ice' | 'crystal' | 'gold';
-export const SKIN_IDS: SkinId[] = ['stone', 'lava', 'ice', 'crystal', 'gold'];
-/** What each giant can do that stone cannot. */
-export const POWERS: Record<SkinId, string> = {
-  stone: 'Tough as rock',
-  lava: 'Stomp to leave fire: soldiers run from it',
-  ice: 'Stomp to freeze the guns',
-  crystal: 'Stays invisible twice as long',
-  gold: 'Pulls gems in from far away',
-};
 /** Houses within this many seconds of each other make a combo. */
 const COMBO_GAP = 2.5;
-/** A thorough smasher wins in 2-3 minutes; a win under two and a half is the speed star. */
-export const PAR_TIME = 150;
-
-export interface Stars { smash: boolean; speed: boolean; sneak: boolean; count: number }
-/** The end's three stars: three quarters of the houses smashed, a win under par, and little damage in the town. */
-export function stars(g: Game): Stars {
-  const won = g.phase === 'won';
-  const smash = won && g.smashed >= Math.ceil(g.houses * 0.75);
-  const speed = won && g.endT <= PAR_TIME;
-  const sneak = won && g.townHurt <= 25;
-  return { smash, speed, sneak, count: Number(smash) + Number(speed) + Number(sneak) };
-}
 
 function addThing(g: Game, kind: ThingKind, x: number, y = GROUND - THING_R[kind], state: Thing['state'] = 'ground'): Thing {
   const t: Thing = { id: g.nextId++, kind, x, y, vx: 0, vy: 0, r: THING_R[kind], state, harmful: false, angle: 0, spin: 0, dead: false };
