@@ -4,11 +4,18 @@
   "private": true,
   "description": "Nothing Up — browser games engine, cartridges (Drake, Masaq Risk, Rock Giant, Kraken, Harbour), and simulation tests",
   "type": "module",
-  "main": "./index.ts",
+  "main": "./dist/index.js",
+  "types": "./index.ts",
   "exports": {
-    ".": "./index.ts",
+    ".": {
+      "types": "./index.ts",
+      "default": "./dist/index.js"
+    },
     "./package.json": "./package.json",
-    "./*": "./src/*.ts"
+    "./*": {
+      "types": "./src/*.ts",
+      "default": "./dist/src/*.js"
+    }
   },
   "scripts": {
     "test": "node --test 'tests/drake/*.test.ts'",
