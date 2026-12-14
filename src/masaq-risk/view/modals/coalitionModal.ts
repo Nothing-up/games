@@ -19,10 +19,7 @@ import {
 import { NRF_CO_INVESTORS } from '../../sim/nrfInvestors.ts';
 import { applyOrder } from '../../sim/step.ts';
 import type { WorldState } from '../../sim/types.ts';
-
-function esc(s: string): string {
-  return s.replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m] || m));
-}
+import { esc } from './html.ts';
 
 export interface CoalitionModalState {
   tab: CoalitionPillarId;

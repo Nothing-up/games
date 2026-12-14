@@ -10,15 +10,6 @@ import {
   buildDcOutreachLetter,
 } from '../sim/auDatacentres.ts';
 import {
-  availableGetsForCountry,
-  evaluateNegotiation,
-  getCountryTradeProfile,
-  NEGOTIATION_GETS,
-  NEGOTIATION_GIVES,
-  REACH_TRADE_ISSUE_URL,
-  REACH_TRADE_URL,
-} from '../sim/auTradeAgreements.ts';
-import {
   AU_MAP_NODES,
   AU_ZOOM_VIEWBOXES,
   type AuMapFilter,
@@ -39,27 +30,8 @@ import {
   type CivicProgress,
 } from '../sim/civicMp.ts';
 import { canBuildDataCentre, canBuildEnergy, DC_BY_ID, ENERGY_BY_ID, sovereignExaflops, TREATY_BY_ID } from '../sim/deals.ts';
-import {
-  answerPanelQuestion,
-  createGovFundingSession,
-  DOSSIER_CARDS,
-  evaluateGovPitch,
-  GOV_PROGRAM_BY_ID,
-  GOV_PROGRAMS,
-  toggleDossierCard,
-  type DossierCardId,
-  type GovFundingSession,
-} from '../sim/govFunding.ts';
-import {
-  buildInvestorMailto,
-  buildNrfInvestorIssueUrl,
-  buildStartupInvestorPitch,
-  NRF_CO_INVESTORS,
-  NRF_INVESTOR_BY_ID,
-  REACH_INVESTORS_URL,
-  type InvestorKind,
-  type StartupPitchInput,
-} from '../sim/nrfInvestors.ts';
+import { createGovFundingSession, type GovFundingSession } from '../sim/govFunding.ts';
+import { NRF_CO_INVESTORS } from '../sim/nrfInvestors.ts';
 import { scenarioById } from '../sim/scenarios.ts';
 import { applyOrder, createWorld, makePlayRecord, replay, type StepResult } from '../sim/step.ts';
 import { createHaggleSession, type HaggleSession } from '../sim/treatyHaggle.ts';
@@ -68,11 +40,7 @@ import type {
   DataCentreId,
   DealKind,
   EnergyProjectId,
-  GovProgramId,
   ModelRungId,
-  NegotiationGetId,
-  NegotiationGiveId,
-  NegotiationTier,
   PlayRecord,
   PressureLetter,
   ReachSnapshot,
@@ -96,7 +64,15 @@ import {
 import { RUNG_BY_ID } from '../sim/deals.ts';
 import { AU_UNIVERSITIES, COALITION_AU_DCS } from '../sim/coalition.ts';
 import { renderCoalitionModal, type CoalitionModalState } from './modals/coalitionModal.ts';
+import {
+  LEADER_TO_CC,
+  renderDiplomacyModal,
+  type DiplomacyModalState,
+  type LeaderId,
+} from './modals/diplomacyModal.ts';
+import { renderGovFundingModal } from './modals/govFundingModal.ts';
 import { renderHaggleModal } from './modals/haggleModal.ts';
+import { renderNrfInvestorsModal, type NrfInvestorsModalState } from './modals/nrfInvestorsModal.ts';
 import {
   AU_SUBSEA_CABLES,
   REACH_SUBSEA_CABLES_URL,
@@ -153,20 +129,6 @@ let civicProgress: CivicProgress = {
   drafted: { ...(boot.civicProgress?.drafted || {}) },
 };
 let selectedElectorateIdx = 0;
-type LeaderId =
-  | 'trump'
-  | 'xi'
-  | 'pocock'
-  | 'modi'
-  | 'starmer'
-  | 'eu'
-  | 'putin'
-  | 'netanyahu'
-  | 'carney'
-  | 'wong'
-  | 'takaichi'
-  | 'lai'
-  | 'jetten';
 let activePolicyModal:
   | 'super_co_invest'
   | 'scope2_mandate'
@@ -197,36 +159,24 @@ const coalitionUi: CoalitionModalState = {
 };
 let haggleSession: HaggleSession | null = null;
 let govFundingSession: GovFundingSession = createGovFundingSession('nrf_crit_tech');
-let activeNrfInvestorId: string = NRF_CO_INVESTORS[0].id;
-let nrfInvestorFilter: 'all' | InvestorKind = 'all';
-let startupPitch: StartupPitchInput = {
-  mode: 'compute_pool',
-  startupName: '',
-  founderName: '',
-  modelFocus: 'efficient, auditable Australian domain AI models',
-  targetRaiseAudM: '5',
+const nrfInvestorsUi: NrfInvestorsModalState = {
+  activeInvestorId: NRF_CO_INVESTORS[0].id,
+  filter: 'all',
+  pitch: {
+    mode: 'compute_pool',
+    startupName: '',
+    founderName: '',
+    modelFocus: 'efficient, auditable Australian domain AI models',
+    targetRaiseAudM: '5',
+  },
 };
 let activeRegistryDcId: string = AU_DATACENTRES[0].id;
-let activeLeader: LeaderId = 'trump';
-let activeDipCc: CountryId | null = null;
-let negGive: NegotiationGiveId = 'pilbara_lithium';
-let negGet: NegotiationGetId = 'euv_lithography';
-let negTier: NegotiationTier = 2;
-
-const LEADER_TO_CC: Record<LeaderId, CountryId> = {
-  trump: 'us',
-  xi: 'cn',
-  pocock: 'au',
-  modi: 'in',
-  starmer: 'gb',
-  eu: 'de',
-  putin: 'ru',
-  netanyahu: 'il',
-  carney: 'ca',
-  wong: 'sg',
-  takaichi: 'jp',
-  lai: 'tw',
-  jetten: 'nl',
+const diplomacyUi: DiplomacyModalState = {
+  activeLeader: 'trump',
+  activeDipCc: null,
+  negGive: 'pilbara_lithium',
+  negGet: 'euv_lithography',
+  negTier: 2,
 };
 let auZoom: AuZoomPreset = 'all';
 const worldCam = new MapCamera(
@@ -925,401 +875,43 @@ function renderModal() {
   }
 
   if (activePolicyModal === 'gov_funding') {
-    const sess = govFundingSession;
-    const prog = GOV_PROGRAM_BY_ID[sess.programId];
-    const ev = evaluateGovPitch(state, sess);
-    const wonList = state.au.govGrantsWon || [];
-    const alreadyWon = wonList.includes(prog.id);
-    const img =
-      prog.portraitKey === 'edith'
-        ? getArt('edith')
-        : getArt(prog.portraitKey) || getArt('edith');
-
-    const progTabsHtml = GOV_PROGRAMS.map((p) => {
-      const won = wonList.includes(p.id);
-      const on = p.id === prog.id;
-      return `<button type="button" class="dc-chip${on ? ' on' : ''}${won ? ' won' : ''}" data-gov-prog="${p.id}">
-        ${won ? '✓ ' : ''}${esc(p.short)}
-      </button>`;
-    }).join('');
-
-    const cardsHtml = DOSSIER_CARDS.map((card) => {
-      const picked = sess.selectedCards.includes(card.id);
-      const pts = card.scores[prog.id] || 0;
-      const syn = card.synergyBonus ? card.synergyBonus(state) : 0;
-      const ptsBadge = pts >= 0 ? `+${pts}%` : `${pts}%`;
-      const cls = [
-        'dossier-card',
-        picked ? 'picked' : '',
-        card.isTrap ? 'trap' : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
-      return `<button type="button" class="${cls}" data-gov-card="${card.id}" ${alreadyWon ? 'disabled' : ''}>
-        <div class="dc-top">
-          <b>${picked ? '✓ ' : ''}${esc(card.short)}</b>
-          <span class="dc-cost">${card.costPts}pt · <i class="${pts < 0 ? 'bad-txt' : 'ok-txt'}">${ptsBadge}</i></span>
-        </div>
-        <div class="dc-desc">${esc(card.summary)}</div>
-        ${syn > 0 && card.synergyLabel ? `<div class="dc-syn">★ ${esc(card.synergyLabel)}</div>` : ''}
-      </button>`;
-    }).join('');
-
-    const choicesHtml = prog.question.choices
-      .map((ch) => {
-        const picked = sess.answeredChoice === ch.id;
-        return `<button type="button" class="qa-choice${picked ? ' picked' : ''}" data-gov-qa="${ch.id}" ${alreadyWon ? 'disabled' : ''}>
-          <span class="qa-letter">${ch.id.toUpperCase()}</span>
-          <span>${esc(ch.label)}</span>
-        </button>`;
-      })
-      .join('');
-
-    const extras: string[] = [];
-    if (prog.bonusUsDepDrop > 0) extras.push(`-${prog.bonusUsDepDrop}% US Dep`);
-    if (prog.bonusGridStability > 0) extras.push(`+${prog.bonusGridStability}% Stability`);
-    if (prog.bonusCorpus > 0) extras.push(`+${prog.bonusCorpus} Corpus`);
-    if (prog.bonusTflopsPerW > 0) extras.push(`+${prog.bonusTflopsPerW.toFixed(2)} TF/W`);
-
-    const canClaim = !alreadyWon && ev.approved && state.actionsLeft > 0;
-    const readinessCls = ev.totalReadiness >= ev.threshold && !ev.overBudget ? 'ready' : '';
-
-    elModal.className = 'modal-layer show';
-    elModal.innerHTML = `<div class="modal-card envoy-modal policy-modal gov-funding-modal" role="dialog" aria-modal="true" aria-label="Canberra AI Funding Pitch">
-      <div class="envoy-portrait-col">
-        ${img ? `<img class="envoy-img" src="${img}" alt="${esc(prog.panelChair)}" />` : `<div class="envoy-placeholder">${icon('coin', 38)}</div>`}
-        <div class="envoy-plate">
-          <b>${esc(prog.panelChair)}</b>
-          <span>${esc(prog.panelRole)}</span>
-        </div>
-        <div class="gov-side-card">
-          <div class="gov-side-lbl">Instrument</div>
-          <div class="gov-side-val">${esc(prog.instrument)}</div>
-          <div class="gov-side-lbl">Envelope</div>
-          <div class="gov-side-val">${esc(prog.envelope)}</div>
-          <div class="gov-side-lbl">Unlock Reward</div>
-          <div class="gov-side-val ok-txt">+A$${ev.budgetAwardB.toFixed(1)}B${extras.length ? ` · ${esc(extras.join(' · '))}` : ''}</div>
-        </div>
-      </div>
-      <div class="envoy-body">
-        <div class="dcr-head">
-          <div>
-            <div class="eyebrow">${esc(prog.eyebrow)}</div>
-            <h2>${esc(prog.name)}</h2>
-          </div>
-          <button type="button" class="np-close" id="btn-close-policy" aria-label="Close">×</button>
-        </div>
-        <div class="dc-switcher" role="tablist" aria-label="Australian Government AI Funding Programs">
-          ${progTabsHtml}
-        </div>
-        <blockquote class="envoy-quote">${esc(prog.openingQuote)}</blockquote>
-        <div class="gov-meter-box">
-          <div class="haggle-meter-head">
-            <b>Panel Approval Readiness · ${ev.totalReadiness}% ${alreadyWon ? '· TRANCHE SECURED ✓' : ev.approved ? '· APPROVED ✓' : `(Need ${ev.threshold}% + Answer Q&A)`}</b>
-            <span class="stat-pill ${ev.overBudget ? 'bad' : 'cyan'}">Evidence: ${ev.pointsUsed} / ${ev.pointsMax} pts</span>
-          </div>
-          <div class="haggle-track" role="progressbar" aria-valuenow="${ev.totalReadiness}" aria-valuemin="0" aria-valuemax="100">
-            <div class="haggle-fill ${readinessCls}" style="width:${ev.totalReadiness}%"></div>
-            <div class="haggle-thresh" style="left:${ev.threshold}%" title="${ev.threshold}% Panel Approval Threshold"></div>
-          </div>
-        </div>
-        ${
-          ev.redFlags.length > 0
-            ? `<div class="gov-alert bad">${ev.redFlags.map((r) => `<div>⚠ ${esc(r)}</div>`).join('')}</div>`
-            : ''
-        }
-        ${
-          ev.overBudget
-            ? `<div class="gov-alert bad">Over Evidence Budget (${ev.pointsUsed}/${ev.pointsMax} pts) — unselect a card to stay within 5 pts.</div>`
-            : ''
-        }
-        <div class="section-title">1. Assemble Your Funding Dossier (Pick up to ${ev.pointsMax} Evidence Pts — Watch for Trap Shortcuts!)</div>
-        <div class="dossier-grid">
-          ${cardsHtml}
-        </div>
-        <div class="section-title">2. Answer the Panel’s Due-Diligence Question</div>
-        <div class="qa-box">
-          <div class="qa-prompt">${esc(prog.question.prompt)}</div>
-          <div class="qa-choices">${choicesHtml}</div>
-          ${ev.questionFeedback ? `<div class="qa-feedback ${ev.questionDelta > 0 ? 'ok' : ev.questionDelta < 0 ? 'bad' : ''}">${esc(ev.questionFeedback)}</div>` : ''}
-        </div>
-        <details class="envoy-audit">
-          <summary>Real-World Guide: How to Apply for ${esc(prog.short)} in Australia</summary>
-          <div class="ea-inner">
-            <ol class="mandate-list">
-              ${prog.howToApply.map((step) => `<li>${esc(step)}</li>`).join('')}
-            </ol>
-            <div style="margin-top:6px;">
-              <a class="civic-link" href="${esc(prog.officialUrl)}" target="_blank" rel="noopener noreferrer">${esc(prog.officialLabel)}</a>
-            </div>
-          </div>
-        </details>
-        <div class="btn-row envoy-actions">
-          <button type="button" class="go-btn" id="btn-claim-gov-grant" ${canClaim ? '' : 'disabled'}>
-            ${
-              alreadyWon
-                ? 'Tranche Secured ✓'
-                : !sess.submitted
-                  ? 'Answer Panel Q&A to Submit Pitch'
-                  : ev.overBudget
-                    ? 'Trim Dossier to ≤ 5 Pts'
-                    : ev.approved
-                      ? `Claim +A$${ev.budgetAwardB.toFixed(1)}B Tranche (1 Action)`
-                      : `Need ${ev.threshold}% Readiness (${ev.totalReadiness}%)`
-            }
-          </button>
-          ${!alreadyWon ? `<button type="button" class="act-btn" id="btn-reset-gov-pitch">Reset Pitch</button>` : ''}
-          <button type="button" class="act-btn" id="btn-open-nrf-network">NRF Co-Investor Network (${NRF_CO_INVESTORS.length}) →</button>
-          <button type="button" class="act-btn" id="btn-close-policy-btn">Close</button>
-        </div>
-      </div>
-    </div>`;
-
-    elModal.querySelectorAll<HTMLButtonElement>('[data-gov-prog]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const pid = btn.dataset.govProg as GovProgramId | undefined;
-        if (pid && GOV_PROGRAM_BY_ID[pid]) {
-          govFundingSession = createGovFundingSession(pid);
-          renderModal();
-        }
-      });
-    });
-    elModal.querySelectorAll<HTMLButtonElement>('[data-gov-card]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const cid = btn.dataset.govCard as DossierCardId | undefined;
-        if (cid) {
-          govFundingSession = toggleDossierCard(govFundingSession, cid);
-          renderModal();
-        }
-      });
-    });
-    elModal.querySelectorAll<HTMLButtonElement>('[data-gov-qa]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const ch = btn.dataset.govQa as 'a' | 'b' | 'c' | undefined;
-        if (ch) {
-          govFundingSession = answerPanelQuestion(govFundingSession, ch);
-          renderModal();
-        }
-      });
-    });
-    document.getElementById('btn-claim-gov-grant')?.addEventListener('click', () => {
-      const curEval = evaluateGovPitch(state, govFundingSession);
-      const res = applyOrder(state, {
-        c: 'gov_grant',
-        program: govFundingSession.programId,
-        score: curEval.totalReadiness,
-        budgetAwardB: curEval.budgetAwardB,
-      });
-      if (!res.ok) {
-        showToast(res.error || 'Could not claim funding tranche.');
-      } else {
-        const wonProg = GOV_PROGRAM_BY_ID[govFundingSession.programId];
-        postHost({ type: 'save', state });
-        // Switch to next unclaimed program if any, otherwise close
-        const nextUnclaimed = GOV_PROGRAMS.find((p) => !(state.au.govGrantsWon || []).includes(p.id));
-        if (nextUnclaimed) {
-          govFundingSession = createGovFundingSession(nextUnclaimed.id);
-        }
+    renderGovFundingModal({
+      elModal,
+      state,
+      getSession: () => govFundingSession,
+      setSession: (next) => {
+        govFundingSession = next;
+      },
+      getArt,
+      openNrfNetwork: () => {
+        activePolicyModal = 'nrf_investors';
+        renderModal();
+      },
+      closeModal: () => {
         activePolicyModal = null;
-        render();
-        spawnYieldFloat(`+A$${curEval.budgetAwardB.toFixed(1)}B · ${wonProg.short}`);
-        showToast(`Approved! ${wonProg.short} unlocked +A$${curEval.budgetAwardB.toFixed(1)}B for sovereign AI.`);
-      }
+      },
+      postHost,
+      spawnYieldFloat,
+      showToast,
+      render,
+      renderModal,
     });
-    document.getElementById('btn-reset-gov-pitch')?.addEventListener('click', () => {
-      govFundingSession = createGovFundingSession(govFundingSession.programId);
-      renderModal();
-    });
-    document.getElementById('btn-open-nrf-network')?.addEventListener('click', () => {
-      activePolicyModal = 'nrf_investors';
-      renderModal();
-    });
-    const closeGov = () => {
-      activePolicyModal = null;
-      renderModal();
-    };
-    document.getElementById('btn-close-policy')?.addEventListener('click', closeGov);
-    document.getElementById('btn-close-policy-btn')?.addEventListener('click', closeGov);
     return;
   }
 
   if (activePolicyModal === 'nrf_investors') {
-    const filtered =
-      nrfInvestorFilter === 'all'
-        ? NRF_CO_INVESTORS
-        : NRF_CO_INVESTORS.filter((inv) => inv.kind === nrfInvestorFilter);
-    const inv =
-      filtered.find((x) => x.id === activeNrfInvestorId) ||
-      NRF_INVESTOR_BY_ID[activeNrfInvestorId] ||
-      filtered[0] ||
-      NRF_CO_INVESTORS[0];
-    const kindLabels: Record<InvestorKind, string> = {
-      vc_deep_tech: 'Deep Tech VC',
-      super_fund: 'Industry Super Fund',
-      sovereign_state: 'Sovereign / State Fund',
-      growth_strategic: 'Growth & Strategic',
-    };
-    const mailto = buildInvestorMailto(inv, startupPitch);
-    const issueUrl = buildNrfInvestorIssueUrl(inv);
-
-    const filterTabs: { id: 'all' | InvestorKind; label: string }[] = [
-      { id: 'all', label: `All (${NRF_CO_INVESTORS.length})` },
-      { id: 'vc_deep_tech', label: 'Deep Tech VC' },
-      { id: 'super_fund', label: 'Super Funds' },
-      { id: 'sovereign_state', label: 'State & Sovereign' },
-      { id: 'growth_strategic', label: 'Growth & Strategic' },
-    ];
-
-    elModal.className = 'modal-layer show';
-    elModal.innerHTML = `<div class="modal-card dc-registry-modal nrf-investor-modal" role="dialog" aria-modal="true" aria-label="NRF Co-Investor Network & Ends of Inventions Startup Outreach">
-      <div class="dcr-head">
-        <div>
-          <div class="eyebrow">OPEN NRF CO-INVESTOR REGISTRY · NOTHING-UP/REACH-DATA (INVESTORS/NRF-AU.JSON)</div>
-          <h2>${esc(inv.name)}</h2>
-          <div class="meta">${esc(kindLabels[inv.kind])} · ${esc(inv.hq)} · ${esc(inv.stageFocus)}</div>
-        </div>
-        <button type="button" class="np-close" id="btn-close-policy" aria-label="Close">×</button>
-      </div>
-      <div class="roster-strip" role="tablist" aria-label="Filter investor types">
-        ${filterTabs
-          .map(
-            (f) =>
-              `<button type="button" class="roster-chip${nrfInvestorFilter === f.id ? ' on' : ''}" data-inv-filter="${f.id}">${esc(f.label)}</button>`,
-          )
-          .join('')}
-      </div>
-      <div class="dc-switcher" role="tablist" aria-label="NRF Co-Investors">
-        ${filtered
-          .map(
-            (item) =>
-              `<button type="button" class="dc-chip${item.id === inv.id ? ' on' : ''}" data-select-inv="${item.id}">${esc(item.short)}</button>`,
-          )
-          .join('')}
-      </div>
-      <div class="meta"><b>AI &amp; NRF Co-Investment Thesis:</b> ${esc(inv.aiThesis)}</div>
-      <div class="section-title">Verified Past Co-Investments Alongside the NRF (${inv.nrfCoInvestments.length})</div>
-      <div class="dc-deals-list">
-        ${inv.nrfCoInvestments
-          .map(
-            (d) => `<div class="dc-deal-item">
-              <div class="card-head"><b>${esc(d.company)}</b><span class="chip">${esc(d.sector)} · ${esc(d.year)} · NRFC ${esc(d.nrfCommitment)}</span></div>
-              <div class="meta">${esc(d.roundSummary)} <a class="civic-link" href="${esc(d.sourceUrl)}" target="_blank" rel="noopener noreferrer">NRF Source ↗</a></div>
-            </div>`,
-          )
-          .join('')}
-      </div>
-      <div class="civic-box">
-        <div class="civic-head">
-          <b>Ends of Inventions Outreach — Pitch ${esc(inv.short)}</b>
-          <div class="roster-strip">
-            <button type="button" class="roster-chip${(startupPitch.mode || 'single_startup') === 'compute_pool' ? ' on' : ''}" data-pitch-mode="compute_pool">A$2M Sovereign Compute Pool (55–200+ 1B Models)</button>
-            <button type="button" class="roster-chip${startupPitch.mode === 'single_startup' ? ' on' : ''}" data-pitch-mode="single_startup">Single AI Startup Round</button>
-          </div>
-        </div>
-        ${
-          (startupPitch.mode || 'single_startup') === 'compute_pool'
-            ? `<div class="meta"><b>Coalition Flywheel:</b> A$1M NRF Co-Investors + A$1M NRF Match + AU Data Centre off-peak GPU hours → <b>55–200+ Australian 1B models</b> via Ends of Inventions, with every participating AU data centre <b>rated on TFLOP/s per W</b> in <code>datacentres/au.json</code>.</div>`
-            : ''
-        }
-        <div class="startup-form-grid">
-          <label class="sf-field">
-            <span>Startup Name</span>
-            <input type="text" id="inp-startup-name" class="mp-input sf-inp" placeholder="e.g. Southern Cross AI" value="${esc(startupPitch.startupName)}" />
-          </label>
-          <label class="sf-field">
-            <span>Founder / Contact</span>
-            <input type="text" id="inp-founder-name" class="mp-input sf-inp" placeholder="Your name" value="${esc(startupPitch.founderName || '')}" />
-          </label>
-          <label class="sf-field">
-            <span>Target Raise (A$M)</span>
-            <input type="text" id="inp-raise-m" class="mp-input sf-inp" placeholder="e.g. 5" value="${esc(startupPitch.targetRaiseAudM)}" />
-          </label>
-          <label class="sf-field sf-wide">
-            <span>Model / Sovereign AI Focus (built via Ends of Inventions)</span>
-            <input type="text" id="inp-model-focus" class="mp-input sf-inp" placeholder="e.g. low-wattage clinical & civic models on AU clean compute" value="${esc(startupPitch.modelFocus)}" />
-          </label>
-        </div>
-        <details class="envoy-audit">
-          <summary>Preview Tailored Outreach Email to ${esc(inv.name)}</summary>
-          <pre class="pitch-preview" id="pitch-preview-text">${esc(mailto.subject)}\n\n${esc(mailto.body)}</pre>
-        </details>
-        <div class="civic-links">
-          <a class="go-btn" id="btn-mailto-investor" href="${esc(mailto.href)}">Open Email Draft to ${esc(inv.short)} ↗</a>
-          <button type="button" class="act-btn" id="btn-copy-inv-pitch">Copy Pitch Email</button>
-          <a class="civic-link" href="${esc(inv.contactUrl)}" target="_blank" rel="noopener noreferrer">Investor Portal ↗</a>
-          <a class="civic-link" href="${esc(REACH_INVESTORS_URL)}" target="_blank" rel="noopener noreferrer">GitHub JSON ↗</a>
-          <a class="civic-link" href="${esc(issueUrl)}" target="_blank" rel="noopener noreferrer">Add / Update on GitHub ↗</a>
-        </div>
-        <div class="meta">Suggested contact: <code>${esc(inv.emailHint)}</code> · <button type="button" class="mbtn" id="btn-back-gov-funding">← Back to Gov AI Funding Pitch</button></div>
-      </div>
-    </div>`;
-
-    const syncLivePitch = () => {
-      const m = buildInvestorMailto(inv, startupPitch);
-      const link = document.getElementById('btn-mailto-investor') as HTMLAnchorElement | null;
-      if (link) link.href = m.href;
-      const pre = document.getElementById('pitch-preview-text');
-      if (pre) pre.textContent = `${m.subject}\n\n${m.body}`;
-    };
-
-    document.getElementById('inp-startup-name')?.addEventListener('input', (e) => {
-      startupPitch.startupName = (e.target as HTMLInputElement).value;
-      syncLivePitch();
-    });
-    document.getElementById('inp-founder-name')?.addEventListener('input', (e) => {
-      startupPitch.founderName = (e.target as HTMLInputElement).value;
-      syncLivePitch();
-    });
-    document.getElementById('inp-raise-m')?.addEventListener('input', (e) => {
-      startupPitch.targetRaiseAudM = (e.target as HTMLInputElement).value;
-      syncLivePitch();
-    });
-    document.getElementById('inp-model-focus')?.addEventListener('input', (e) => {
-      startupPitch.modelFocus = (e.target as HTMLInputElement).value;
-      syncLivePitch();
-    });
-
-    elModal.querySelectorAll<HTMLButtonElement>('[data-pitch-mode]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const m = btn.dataset.pitchMode as 'single_startup' | 'compute_pool' | undefined;
-        if (m) {
-          startupPitch.mode = m;
-          renderModal();
-        }
-      });
-    });
-    elModal.querySelectorAll<HTMLButtonElement>('[data-inv-filter]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const f = btn.dataset.invFilter as 'all' | InvestorKind | undefined;
-        if (f) {
-          nrfInvestorFilter = f;
-          const nextList = f === 'all' ? NRF_CO_INVESTORS : NRF_CO_INVESTORS.filter((x) => x.kind === f);
-          if (nextList.length > 0 && !nextList.some((x) => x.id === activeNrfInvestorId)) {
-            activeNrfInvestorId = nextList[0].id;
-          }
-          renderModal();
-        }
-      });
-    });
-    elModal.querySelectorAll<HTMLButtonElement>('[data-select-inv]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (btn.dataset.selectInv) {
-          activeNrfInvestorId = btn.dataset.selectInv;
-          renderModal();
-        }
-      });
-    });
-    document.getElementById('btn-copy-inv-pitch')?.addEventListener('click', () => {
-      const { subject, body } = buildStartupInvestorPitch(inv, startupPitch);
-      copyPolicyText(`Subject: ${subject}\n\n${body}`, `Tailored pitch email for ${inv.name} copied to clipboard!`);
-    });
-    document.getElementById('btn-back-gov-funding')?.addEventListener('click', () => {
-      activePolicyModal = 'gov_funding';
-      renderModal();
-    });
-    document.getElementById('btn-close-policy')?.addEventListener('click', () => {
-      activePolicyModal = null;
-      renderModal();
+    renderNrfInvestorsModal({
+      elModal,
+      ui: nrfInvestorsUi,
+      openGovFunding: () => {
+        activePolicyModal = 'gov_funding';
+        renderModal();
+      },
+      closeModal: () => {
+        activePolicyModal = null;
+      },
+      copyPolicyText,
+      renderModal,
     });
     return;
   }
@@ -1601,601 +1193,30 @@ function renderModal() {
 
 
   if (activePolicyModal === 'diplomacy_roster') {
-    const { au } = state;
-    const mineralsDone = au.treatiesRenegotiated.includes('us_au_minerals');
-    const rcepDone = au.treatiesRenegotiated.includes('rcep_ch12');
-    const quadDone = au.treatiesRenegotiated.includes('quad_tech');
-    const aukusDone = au.treatiesRenegotiated.includes('aukus_p2');
-    const fiveEyesDone = au.treatiesRenegotiated.includes('five_eyes_ai');
-    const canOpenDeals = state.scenario !== 'train_megawatts';
-
-    const roster: {
-      id: LeaderId;
-      chip: string;
-      portraitKey: string;
-      name: string;
-      role: string;
-      eyebrow: string;
-      headline: string;
-      quote: string;
-      borderTone: 'bad' | 'ok' | 'cyan' | 'warn';
-      pills: { cls: string; iconKey: Parameters<typeof icon>[0]; text: string }[];
-      ctaLabel?: string;
-      ctaAction?: () => void;
-    }[] = [
-      {
-        id: 'trump',
-        chip: 'US · Trump',
-        portraitKey: 'leader_trump',
-        name: 'Donald Trump',
-        role: 'President of the United States · Washington',
-        eyebrow: 'WASHINGTON HOTLINE · TARIFFS, CLOUD ACT & CRITICAL MINERALS',
-        headline: '“No Raw Lithium, No Priority GPUs.”',
-        quote:
-          '“Australia’s trying to tax our clouds and hold back Pilbara lithium for its own AI factories? Unacceptable. Keep buying US hyperscalers, keep shipping raw ore, or we’ll slap export controls on every Blackwell rack heading south.”',
-        borderTone: 'bad',
-        pills: [
-          { cls: 'bad', iconKey: 'cloud', text: `AU US Cloud Dep: ${au.usDependency}%` },
-          { cls: '', iconKey: 'pillar', text: `AU Diplomacy: ${au.diplomacy}` },
-          { cls: mineralsDone ? 'ok' : 'warn', iconKey: 'mineral', text: `US-AU Minerals: ${mineralsDone ? 'Renegotiated ✓' : 'Raw Ore Lock'}` },
-        ],
-        ctaLabel: canOpenDeals ? 'Open Treaties & Deals' : undefined,
-        ctaAction: () => {
-          activePolicyModal = null;
-          activeTab = 'deals';
-          drawerOpen = true;
-          render();
-        },
-      },
-      {
-        id: 'xi',
-        chip: 'CN · Xi',
-        portraitKey: 'leader_xi',
-        name: 'Xi Jinping',
-        role: 'President of China · Beijing',
-        eyebrow: 'BEIJING CHANNEL · RARE-EARTH REFINING & RCEP CH.12',
-        headline: '“You Dig the Ore. We Own the Refineries.”',
-        quote:
-          '“Ninety percent of your Pilbara lithium and rare earths still sail to our refineries before a single battery or wafer is made. Renegotiate RCEP Chapter 12 carefully, Canberra — supply chains remember who builds capacity.”',
-        borderTone: 'warn',
-        pills: [
-          { cls: 'warn', iconKey: 'mineral', text: `AU Minerals Leverage: ${au.minerals}` },
-          { cls: rcepDone ? 'ok' : 'warn', iconKey: 'pillar', text: `RCEP Ch.12: ${rcepDone ? 'Renegotiated ✓' : 'Refining Bottleneck'}` },
-          { cls: '', iconKey: 'factory', text: `AU Supply Links: ${au.supplyLinks.equipment + au.supplyLinks.fabs + au.supplyLinks.packaging + au.supplyLinks.subsea}/4` },
-        ],
-        ctaLabel: canOpenDeals ? 'Open Treaties & Deals' : undefined,
-        ctaAction: () => {
-          activePolicyModal = null;
-          activeTab = 'deals';
-          drawerOpen = true;
-          render();
-        },
-      },
-      {
-        id: 'pocock',
-        chip: 'AU · Pocock',
-        portraitKey: 'leader_pocock',
-        name: 'David Pocock',
-        role: 'Independent Senator for the ACT · Canberra',
-        eyebrow: 'CANBERRA CROSSBENCH · CLEAN-GRID INTEGRITY & SOVEREIGN SUPER',
-        headline: '“Households First. Clean Additionality, No Loopholes.”',
-        quote:
-          '“If foreign AI campuses want gigawatts of Australian power, they fund 100% new clean generation and firming — never extending coal. Unlock our A$4.1T super pool so Australians own the infrastructure and the upside.”',
-        borderTone: 'ok',
-        pills: [
-          { cls: 'ok', iconKey: 'sun', text: `Clean Grid: ${au.cleanGridPct}%` },
-          { cls: au.superCoInvestUnlocked ? 'ok' : '', iconKey: 'coin', text: `Super Co-Invest: ${au.superCoInvestUnlocked ? 'Signed ✓' : 'Available'}` },
-          { cls: au.scope2MandatePassed ? 'ok' : '', iconKey: 'shield', text: `Scope 2 Mandate: ${au.scope2MandatePassed ? 'Enacted ✓' : 'Draft Bill'}` },
-        ],
-        ctaLabel: !au.scope2MandatePassed ? 'Open Scope 2 Mandate' : !au.superCoInvestUnlocked ? 'Open Super Co-Invest' : undefined,
-        ctaAction: () => {
-          activePolicyModal = !au.scope2MandatePassed ? 'scope2_mandate' : 'super_co_invest';
-          renderModal();
-        },
-      },
-      {
-        id: 'modi',
-        chip: 'IN · Modi',
-        portraitKey: 'leader_modi',
-        name: 'Narendra Modi',
-        role: 'Prime Minister of India · New Delhi',
-        eyebrow: 'INDO-PACIFIC QUAD · SUBSEA CABLES & OPEN WEIGHTS',
-        headline: '“Build the Third Corridor Across the Indian Ocean.”',
-        quote:
-          '“Neither India nor Australia wants a bipolar AI world. Link Perth to Chennai with sovereign subsea fibre, co-train open-weight public models under the Quad Tech pact, and pool our engineering talent.”',
-        borderTone: 'cyan',
-        pills: [
-          { cls: quadDone ? 'ok' : 'cyan', iconKey: 'pillar', text: `Quad Tech Pact: ${quadDone ? 'Renegotiated ✓' : 'Open'}` },
-          { cls: au.supplyLinks.subsea > 0 ? 'ok' : '', iconKey: 'bolt', text: `Subsea Links: ${au.supplyLinks.subsea}` },
-          { cls: '', iconKey: 'book', text: `Open Research: ${au.supplyLinks.research}` },
-        ],
-        ctaLabel: canOpenDeals ? 'Open Treaties & Deals' : undefined,
-        ctaAction: () => {
-          activePolicyModal = null;
-          activeTab = 'deals';
-          drawerOpen = true;
-          render();
-        },
-      },
-      {
-        id: 'starmer',
-        chip: 'UK · Starmer',
-        portraitKey: 'leader_starmer',
-        name: 'Keir Starmer',
-        role: 'Prime Minister of the United Kingdom · London',
-        eyebrow: 'WHITEHALL DESK · AUKUS PILLAR 2 & AI SAFETY',
-        headline: '“Sovereign Safety Testing, Not Rubber Stamps.”',
-        quote:
-          '“AUKUS Pillar 2 and Five Eyes AI shouldn’t mean surrendering domestic compute sovereignty to Silicon Valley. Align Canberra’s Provenance Act with London’s AI Security Institute and keep sovereign keys onshore.”',
-        borderTone: 'cyan',
-        pills: [
-          { cls: aukusDone ? 'ok' : '', iconKey: 'shield', text: `AUKUS Pillar 2: ${aukusDone ? 'Renegotiated ✓' : 'US-Led'}` },
-          { cls: fiveEyesDone ? 'ok' : '', iconKey: 'scale', text: `Five Eyes AI: ${fiveEyesDone ? 'Aligned ✓' : 'Unreformed'}` },
-          { cls: au.consentIntegrity >= 80 ? 'ok' : 'bad', iconKey: 'book', text: `AU Consent: ${au.consentIntegrity}%` },
-        ],
-        ctaLabel: canOpenDeals ? 'Open Treaties & Deals' : undefined,
-        ctaAction: () => {
-          activePolicyModal = null;
-          activeTab = 'deals';
-          drawerOpen = true;
-          render();
-        },
-      },
-      {
-        id: 'eu',
-        chip: 'EU · von der Leyen',
-        portraitKey: 'leader_eu',
-        name: 'Ursula von der Leyen',
-        role: 'President of the European Commission · Brussels',
-        eyebrow: 'BRUSSELS BERLAYMONT · ASML LITHOGRAPHY & AI ACT',
-        headline: '“Clean Power, Audited Models, European Lithography.”',
-        quote:
-          '“Europe holds the EUV lithography choke point in Veldhoven and the world’s strongest AI provenance law. Partner with us on audited datasets and green minerals — we don’t demand CLOUD Act backdoors.”',
-        borderTone: 'cyan',
-        pills: [
-          { cls: au.supplyLinks.equipment > 0 ? 'ok' : '', iconKey: 'factory', text: `EUV Equipment: ${au.supplyLinks.equipment}` },
-          { cls: au.provenanceActPassed ? 'ok' : '', iconKey: 'scale', text: `Provenance Act: ${au.provenanceActPassed ? 'Passed ✓' : 'Pending'}` },
-          { cls: '', iconKey: 'sun', text: `AU Clean Grid: ${au.cleanGridPct}%` },
-        ],
-        ctaLabel: canOpenDeals ? 'Open Treaties & Deals' : undefined,
-        ctaAction: () => {
-          activePolicyModal = null;
-          activeTab = 'deals';
-          drawerOpen = true;
-          render();
-        },
-      },
-      {
-        id: 'putin',
-        chip: 'RU · Putin',
-        portraitKey: 'leader_putin',
-        name: 'Vladimir Putin',
-        role: 'President of Russia · Moscow',
-        eyebrow: 'KREMLIN WATCH · ARCTIC ENERGY & CYBER DISRUPTION',
-        headline: '“Sanctions Built Parallel Compute. Watch Your Cables.”',
-        quote:
-          '“When Washington weaponised chips and SWIFT, we built sovereign gas-fired clusters and shadow routes. Subsea cables across the Indo-Pacific are fragile — any nation renting foreign clouds is one cut away from dark.”',
-        borderTone: 'bad',
-        pills: [
-          { cls: au.supplyLinks.subsea > 0 ? 'ok' : 'bad', iconKey: 'bolt', text: `AU Subsea Redundancy: ${au.supplyLinks.subsea}` },
-          { cls: 'bad', iconKey: 'shield', text: 'Sanctioned · Non-Partner' },
-          { cls: '', iconKey: 'cloud', text: `AU US Cloud Dep: ${au.usDependency}%` },
-        ],
-      },
-      {
-        id: 'netanyahu',
-        chip: 'IL · Netanyahu',
-        portraitKey: 'leader_netanyahu',
-        name: 'Benjamin Netanyahu',
-        role: 'Prime Minister of Israel · Jerusalem',
-        eyebrow: 'JERUSALEM BRIEF · CYBER-SILICON & ACCELERATOR R&D',
-        headline: '“Small Nations Survive by Owning the Edge.”',
-        quote:
-          '“We don’t have a continent of solar or lithium, yet we built chip design labs that every hyperscaler depends on. If Australia wants real sovereignty, stop buying turnkey racks and start owning custom silicon IP.”',
-        borderTone: 'warn',
-        pills: [
-          { cls: '', iconKey: 'factory', text: `AU Silicon Links: ${au.supplyLinks.equipment + au.supplyLinks.fabs + au.supplyLinks.packaging}/3` },
-          { cls: '', iconKey: 'shield', text: `Sovereign GW: ${au.sovereignGw.toFixed(2)} GW` },
-          { cls: '', iconKey: 'book', text: `Open Research: ${au.supplyLinks.research}` },
-        ],
-      },
-      {
-        id: 'carney',
-        chip: 'CA · Carney',
-        portraitKey: 'leader_carney',
-        name: 'Mark Carney',
-        role: 'Prime Minister of Canada · Ottawa',
-        eyebrow: 'OTTAWA DESK · HYDRO-COMPUTE & PENSION CAPITAL',
-        headline: '“Our Pension Funds Back Clean Hydro AI. Pool With Us.”',
-        quote:
-          '“Canada and Australia face the exact same trap: vast clean energy, deep pension pools, and US hyperscalers trying to monopolise our grids. Co-invest Quebec hydro with Pilbara solar and keep our compute sovereign.”',
-        borderTone: 'ok',
-        pills: [
-          { cls: au.superCoInvestUnlocked ? 'ok' : '', iconKey: 'coin', text: `AU Super Co-Invest: ${au.superCoInvestUnlocked ? 'Signed ✓' : 'Open'}` },
-          { cls: 'ok', iconKey: 'sun', text: `AU Clean Grid: ${au.cleanGridPct}%` },
-          { cls: '', iconKey: 'pillar', text: 'CPTPP + Five Eyes Partner' },
-        ],
-        ctaLabel: !au.superCoInvestUnlocked ? 'Open Super Co-Invest' : canOpenDeals ? 'Open Treaties & Deals' : undefined,
-        ctaAction: () => {
-          if (!au.superCoInvestUnlocked) {
-            activePolicyModal = 'super_co_invest';
-            renderModal();
-          } else {
-            activePolicyModal = null;
-            activeTab = 'deals';
-            drawerOpen = true;
-            render();
-          }
-        },
-      },
-      {
-        id: 'wong',
-        chip: 'SG · Wong',
-        portraitKey: 'leader_wong',
-        name: 'Lawrence Wong',
-        role: 'Prime Minister of Singapore · Singapore',
-        eyebrow: 'SINGAPORE SADEA · SUBSEA HUB & GREEN POWER CORRIDOR',
-        headline: '“Land-Short Here, Sun-Rich There. Cable Us Together.”',
-        quote:
-          '“Singapore caps data-centre power because we’re an island; Australia has gigawatts of surplus sun. Pair SunCable and our SADEA digital pact so ASEAN runs on Australian clean-firmed sovereign clusters.”',
-        borderTone: 'cyan',
-        pills: [
-          { cls: au.treatiesRenegotiated.includes('sadea_sg') ? 'ok' : 'cyan', iconKey: 'pillar', text: `SADEA Pact: ${au.treatiesRenegotiated.includes('sadea_sg') ? 'Renegotiated ✓' : 'Active'}` },
-          { cls: au.supplyLinks.subsea > 0 ? 'ok' : '', iconKey: 'bolt', text: `Subsea Links: ${au.supplyLinks.subsea}` },
-          { cls: 'ok', iconKey: 'sun', text: `AU Clean Grid: ${au.cleanGridPct}%` },
-        ],
-        ctaLabel: canOpenDeals ? 'Open Treaties & Deals' : undefined,
-        ctaAction: () => {
-          activePolicyModal = null;
-          activeTab = 'deals';
-          drawerOpen = true;
-          render();
-        },
-      },
-      {
-        id: 'takaichi',
-        chip: 'JP · Takaichi',
-        portraitKey: 'leader_takaichi',
-        name: 'Sanae Takaichi',
-        role: 'Prime Minister of Japan · Tokyo',
-        eyebrow: 'TOKYO KANTEI · RAPIDUS FABS & PHOTORESIST CHEMICALS',
-        headline: '“Economic Security Means Trusted Silicon Allies.”',
-        quote:
-          '“Japan controls the photoresists, wafers, and specialty gases every fab needs — and we’re backing Rapidus in Hokkaido. Trade refined Australian critical minerals for co-allocated sovereign AI silicon.”',
-        borderTone: 'warn',
-        pills: [
-          { cls: au.treatiesRenegotiated.includes('cptpp_ch14') ? 'ok' : 'warn', iconKey: 'pillar', text: `CPTPP Ch.14: ${au.treatiesRenegotiated.includes('cptpp_ch14') ? 'Carve-Out ✓' : 'Open'}` },
-          { cls: '', iconKey: 'mineral', text: `AU Minerals: ${au.minerals}` },
-          { cls: au.supplyLinks.fabs > 0 ? 'ok' : '', iconKey: 'factory', text: `Fabs/HBM Links: ${au.supplyLinks.fabs}` },
-        ],
-        ctaLabel: canOpenDeals ? 'Open Treaties & Deals' : undefined,
-        ctaAction: () => {
-          activePolicyModal = null;
-          activeTab = 'deals';
-          drawerOpen = true;
-          render();
-        },
-      },
-      {
-        id: 'lai',
-        chip: 'TW · Lai',
-        portraitKey: 'leader_lai',
-        name: 'Lai Ching-te',
-        role: 'President of Taiwan · Taipei',
-        eyebrow: 'TAIPEI SILICON SHIELD · TSMC 2NM & COWOS PACKAGING',
-        headline: '“Every Frontier GPU Passes Through Hsinchu.”',
-        quote:
-          '“TSMC fabricates over 90% of the world’s leading-edge AI accelerators. Give us long-term refined Australian critical minerals and resilient subsea links, and Canberra gets direct foundry allocation outside US hyperscaler queues.”',
-        borderTone: 'cyan',
-        pills: [
-          { cls: au.supplyLinks.fabs > 0 ? 'ok' : 'warn', iconKey: 'factory', text: `Fabs/HBM Links: ${au.supplyLinks.fabs}` },
-          { cls: au.supplyLinks.packaging > 0 ? 'ok' : '', iconKey: 'bolt', text: `CoWoS Packaging: ${au.supplyLinks.packaging}` },
-          { cls: '', iconKey: 'mineral', text: `AU Minerals: ${au.minerals}` },
-        ],
-        ctaLabel: canOpenDeals ? 'Open Treaties & Deals' : undefined,
-        ctaAction: () => {
-          activePolicyModal = null;
-          activeTab = 'deals';
-          drawerOpen = true;
-          render();
-        },
-      },
-      {
-        id: 'jetten',
-        chip: 'NL · Jetten',
-        portraitKey: 'leader_jetten',
-        name: 'Rob Jetten',
-        role: 'Prime Minister of the Netherlands · The Hague',
-        eyebrow: 'THE HAGUE · ASML EUV LITHOGRAPHY & GREEN TECH',
-        headline: '“One Dutch Machine Prints the Entire AI Age.”',
-        quote:
-          '“ASML in Veldhoven is the sole maker of Extreme Ultraviolet lithography on Earth. Washington pressures our export licences every week — align with Europe on clean energy and open standards, and we’ll keep democratic supply chains open.”',
-        borderTone: 'cyan',
-        pills: [
-          { cls: au.supplyLinks.equipment > 0 ? 'ok' : 'warn', iconKey: 'factory', text: `EUV Equipment: ${au.supplyLinks.equipment}` },
-          { cls: 'ok', iconKey: 'sun', text: `AU Clean Grid: ${au.cleanGridPct}%` },
-          { cls: '', iconKey: 'pillar', text: `AU Diplomacy: ${au.diplomacy}` },
-        ],
-        ctaLabel: canOpenDeals ? 'Open Treaties & Deals' : undefined,
-        ctaAction: () => {
-          activePolicyModal = null;
-          activeTab = 'deals';
-          drawerOpen = true;
-          render();
-        },
-      },
-    ];
-
-    const curLeader = roster.find((l) => l.id === activeLeader) || roster[0];
-    const targetCc: CountryId = activeDipCc || LEADER_TO_CC[curLeader.id] || 'us';
-    const targetCountry = state.countries[targetCc];
-    const isCustomNation = Boolean(activeDipCc && activeDipCc !== LEADER_TO_CC[curLeader.id]);
-    const isForeign = targetCc !== 'au' && Boolean(targetCountry);
-
-    const cArtKey = countryArtKey(targetCc);
-    if (isCustomNation && cArtKey) ensureArt(cArtKey);
-    const img = !isCustomNation ? getArt(curLeader.portraitKey) : getArt(cArtKey);
-    const plateName = isCustomNation && targetCountry ? `${targetCountry.name} Trade Desk` : curLeader.name;
-    const plateRole =
-      isCustomNation && targetCountry
-        ? `${targetCountry.blocs.join(' · ') || 'WTO Partner'} · Relation ${targetCountry.relation}`
-        : curLeader.role;
-    const modalTone = isCustomNation
-      ? targetCc === 'ru'
-        ? 'bad'
-        : 'cyan'
-      : curLeader.borderTone;
-
-    const allForeignCountries = state.countryOrder
-      .filter((cc) => cc !== 'au')
-      .map((cc) => state.countries[cc])
-      .sort((a, b) => a.name.localeCompare(b.name));
-
-    let tradeAgreementsHtml = '';
-    let negotiatorHtml = '';
-    let activeGet: NegotiationGetId = negGet;
-
-    if (isForeign && targetCountry) {
-      const profile = getCountryTradeProfile(targetCountry);
-      const agPills =
-        profile.agreements.length > 0
-          ? profile.agreements
-              .map(
-                (a) =>
-                  `<a class="ag-pill ${a.status === 'sanctioned' ? 'sanctioned' : a.status === 'negotiating' ? 'negotiating' : ''}" href="${esc(a.url)}" target="_blank" rel="noreferrer" title="${esc(`${a.name} (${a.year}) — ${a.sovereigntyNote}`)}">${esc(a.short)} · ${esc(a.year)} ↗</a>`,
-              )
-              .join('')
-          : `<span class="ag-pill">WTO MFN Channel</span>`;
-
-      tradeAgreementsHtml = `<div class="trade-box">
-        <div class="trade-box-head">
-          <b>${icon('scale', 11)} AU–${esc(targetCountry.name)} Trade Agreements · A$${profile.twoWayTradeAudB.value.toFixed(1)}B Two-Way (${profile.twoWayTradeAudB.kind.toUpperCase()})</b>
-          <span class="trade-box-links">
-            <a href="${esc(REACH_TRADE_URL)}" target="_blank" rel="noreferrer">Nothing-up/reach-data ↗</a>
-            <a href="${esc(`${REACH_TRADE_ISSUE_URL}&field=${targetCountry.cc}`)}" target="_blank" rel="noreferrer">Edit on GitHub ↗</a>
-          </span>
-        </div>
-        <div class="ag-strip">${agPills}</div>
-        <div class="trade-meta">
-          <b>AU Exports:</b> ${esc(profile.topAuExports.join(', '))} · <b>${esc(targetCountry.name)} Leverage:</b> ${esc(profile.topPartnerExports.join(', '))}
-        </div>
-      </div>`;
-
-      if (profile.sanctioned) {
-        negotiatorHtml = `<div class="neg-panel sanctioned">
-          <div class="neg-head"><b>${icon('shield', 12)} Trade Prohibited · Australian Autonomous Sanctions</b></div>
-          <div class="trade-meta">${esc(profile.negotiationStance)}</div>
-        </div>`;
-      } else {
-        const gets = availableGetsForCountry(targetCountry);
-        if (!gets.includes(activeGet)) {
-          activeGet = gets[0] || 'processed_revenue';
-          negGet = activeGet;
-        }
-        const ev = evaluateNegotiation(au, targetCountry, negGive, activeGet, negTier);
-        const giveIds: NegotiationGiveId[] = [
-          'pilbara_lithium',
-          'treasury_cofund',
-          'clean_energy_quota',
-          'consented_corpus',
-        ];
-        const tierLabels: [NegotiationTier, string][] = [
-          [1, '1× Modest'],
-          [2, '2× Strategic'],
-          [3, '3× Landmark'],
-        ];
-
-        const costParts: string[] = [];
-        if (ev.mineralsCost > 0) costParts.push(`-${ev.mineralsCost}M Pilbara`);
-        if (ev.budgetCost > 0) costParts.push(`-A$${ev.budgetCost.toFixed(1)}B`);
-        if (ev.corpusCost > 0) costParts.push(`-${ev.corpusCost} Corpus`);
-        if (ev.diplomacyCost > 0) costParts.push(`-${ev.diplomacyCost} Dip`);
-        if (costParts.length === 0) costParts.push('0 Dip');
-
-        const gainParts: string[] = [];
-        for (const l of ev.grantsLinks) gainParts.push(`+1 ${l}`);
-        if (ev.budgetGain > 0) gainParts.push(`+A$${ev.budgetGain.toFixed(1)}B`);
-        if (ev.tflopsGain > 0) gainParts.push(`+${ev.tflopsGain.toFixed(2)} TF/W`);
-        if (ev.usDepDrop > 0) gainParts.push(`-${ev.usDepDrop}% US Dep`);
-        if (ev.corpusGain > 0) gainParts.push(`+${ev.corpusGain} Corpus`);
-        if (ev.consentGain > 0) gainParts.push(`+${ev.consentGain}% Consent`);
-        if (ev.stabilityGain > 0) gainParts.push(`+${ev.stabilityGain}% Grid`);
-        if (ev.diplomacyGain > 0) gainParts.push(`+${ev.diplomacyGain} Dip`);
-        gainParts.push(`+${ev.relationGain} Rel`);
-
-        const stanceCls = ev.stance === 'will_sign' ? 'ok' : ev.stance === 'tough_bargain' ? 'warn' : 'bad';
-        const canSignNow = ev.ok && state.actionsLeft > 0;
-
-        negotiatorHtml = `<div class="neg-panel">
-          <div class="neg-head">
-            <b>${icon('mineral', 12)} Trade Negotiator · Diplomacy opens the door, trade secures the stack</b>
-            <span class="stat-pill ${stanceCls}">${esc(ev.stanceLabel)}</span>
-          </div>
-          <div class="neg-row">
-            <span class="neg-lbl">AU Offers</span>
-            ${giveIds
-              .map(
-                (gid) =>
-                  `<button type="button" class="neg-chip give${negGive === gid ? ' on' : ''}" data-neg-give="${gid}" title="${esc(NEGOTIATION_GIVES[gid].note)}">${esc(NEGOTIATION_GIVES[gid].short)}</button>`,
-              )
-              .join('')}
-          </div>
-          <div class="neg-row">
-            <span class="neg-lbl">Volume</span>
-            ${tierLabels
-              .map(
-                ([t, lbl]) =>
-                  `<button type="button" class="neg-chip give${negTier === t ? ' on' : ''}" data-neg-tier="${t}">${esc(lbl)}</button>`,
-              )
-              .join('')}
-          </div>
-          <div class="neg-row">
-            <span class="neg-lbl">In Return</span>
-            ${gets
-              .map(
-                (gid) =>
-                  `<button type="button" class="neg-chip${activeGet === gid ? ' on' : ''}" data-neg-get="${gid}" title="${esc(NEGOTIATION_GETS[gid].note)}">${esc(NEGOTIATION_GETS[gid].short)}</button>`,
-              )
-              .join('')}
-          </div>
-          <div class="neg-preview">
-            <div class="neg-deltas">
-              <span class="stat-pill warn">Give: ${esc(costParts.join(' · '))}</span>
-              <span>→</span>
-              <span class="stat-pill ok">Get: ${esc(gainParts.join(' · '))}</span>
-            </div>
-            <button type="button" class="go-btn" id="btn-sign-negotiation" ${canSignNow ? '' : 'disabled'} title="${esc(ev.error || (state.actionsLeft <= 0 ? 'No actions left this round' : ev.summary))}">
-              Sign Trade Accord (1 Act)
-            </button>
-          </div>
-          ${ev.error ? `<div class="neg-err">${esc(ev.error)}</div>` : state.actionsLeft <= 0 ? '<div class="neg-err">No actions remaining this round — end the round to negotiate again.</div>' : ''}
-        </div>`;
-      }
-    }
-
-    elModal.className = 'modal-layer show';
-    elModal.innerHTML = `<div class="modal-card envoy-modal diplomacy-modal tone-${modalTone}">
-      <div class="envoy-portrait-col">
-        ${img ? `<img class="envoy-img" src="${img}" alt="${esc(plateName)}" />` : `<div class="envoy-placeholder">${icon('pillar', 38)}</div>`}
-        <div class="envoy-plate">
-          <b>${esc(plateName)}</b>
-          <span>${esc(plateRole)}</span>
-        </div>
-      </div>
-      <div class="envoy-body">
-        <div class="dip-header-row">
-          <div class="roster-strip" role="tablist" aria-label="World Leaders Roster">
-            ${roster
-              .map(
-                (l) =>
-                  `<button type="button" class="roster-chip${!isCustomNation && l.id === curLeader.id ? ' on' : ''}" data-leader="${l.id}" role="tab" aria-selected="${!isCustomNation && l.id === curLeader.id}">${esc(l.chip)}</button>`,
-              )
-              .join('')}
-          </div>
-          <select id="dip-nation-select" class="dip-nation-select" aria-label="Inspect any of 70 nations">
-            <option value="">All 70 Nations ▾</option>
-            ${allForeignCountries
-              .map((c) => `<option value="${esc(c.cc)}"${c.cc === targetCc ? ' selected' : ''}>${esc(c.name)} (${esc(c.cc.toUpperCase())})</option>`)
-              .join('')}
-          </select>
-        </div>
-        ${
-          isCustomNation && targetCountry
-            ? `<div class="eyebrow">BILATERAL TRADE DESK · ${esc(targetCountry.chips.toUpperCase())} · ${esc(targetCountry.models.toUpperCase())}</div>
-               <h2>${esc(targetCountry.name)} (${esc(targetCountry.cc.toUpperCase())})</h2>
-               <div class="pill-row envoy-pills">
-                 <span class="stat-pill">Relation: ${targetCountry.relation}</span>
-                 <span class="stat-pill cyan">Compute: ${targetCountry.dcGw.toFixed(1)} GW</span>
-                 <span class="stat-pill">Pilbara Minerals: ${au.minerals}M</span>
-                 <span class="stat-pill">Budget: A$${au.budgetB.toFixed(1)}B</span>
-               </div>`
-            : `<div class="eyebrow">${esc(curLeader.eyebrow)}</div>
-               <h2>${esc(curLeader.headline)}</h2>
-               <blockquote class="envoy-quote">${esc(curLeader.quote)}</blockquote>
-               <div class="pill-row envoy-pills">
-                 ${curLeader.pills.map((p) => `<span class="stat-pill ${p.cls}">${icon(p.iconKey, 11)} ${esc(p.text)}</span>`).join('')}
-               </div>`
-        }
-        ${tradeAgreementsHtml}
-        ${negotiatorHtml}
-        <div class="btn-row envoy-actions">
-          ${!isCustomNation && curLeader.ctaLabel ? `<button type="button" class="act-btn" id="btn-dip-cta">${esc(curLeader.ctaLabel)}</button>` : canOpenDeals ? `<button type="button" class="act-btn" id="btn-dip-cta">All Treaties &amp; Deals</button>` : ''}
-          <button type="button" class="act-btn" id="btn-close-policy">Close</button>
-        </div>
-      </div>
-    </div>`;
-
-    elModal.querySelectorAll<HTMLElement>('[data-leader]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeLeader = btn.dataset.leader as LeaderId;
-        activeDipCc = null;
-        renderModal();
-      });
-    });
-    const nationSel = document.getElementById('dip-nation-select') as HTMLSelectElement | null;
-    nationSel?.addEventListener('change', () => {
-      const cc = nationSel.value;
-      if (!cc) return;
-      const matchLeader = (Object.entries(LEADER_TO_CC) as [LeaderId, CountryId][]).find(([, lcc]) => lcc === cc);
-      if (matchLeader) {
-        activeLeader = matchLeader[0];
-        activeDipCc = null;
-      } else {
-        activeDipCc = cc;
-      }
-      renderModal();
-    });
-    elModal.querySelectorAll<HTMLElement>('[data-neg-give]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        negGive = btn.dataset.negGive as NegotiationGiveId;
-        renderModal();
-      });
-    });
-    elModal.querySelectorAll<HTMLElement>('[data-neg-tier]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        negTier = Number(btn.dataset.negTier) as NegotiationTier;
-        renderModal();
-      });
-    });
-    elModal.querySelectorAll<HTMLElement>('[data-neg-get]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        negGet = btn.dataset.negGet as NegotiationGetId;
-        renderModal();
-      });
-    });
-    document.getElementById('btn-sign-negotiation')?.addEventListener('click', () => {
-      if (!targetCountry) return;
-      const res = applyOrder(state, {
-        c: 'negotiate',
-        cc: targetCountry.cc,
-        give: negGive,
-        get: activeGet,
-        tier: negTier,
-      });
-      if (res.ok) {
-        postHost({ type: 'save', state });
-        const giveShort = NEGOTIATION_GIVES[negGive].short;
-        const getShort = NEGOTIATION_GETS[activeGet].short;
-        spawnYieldFloat(`${targetCountry.name}: ${giveShort} → ${getShort}`);
-        showToast(`Signed ${giveShort} → ${getShort} trade accord with ${targetCountry.name}!`);
-        render();
-      } else {
-        showToast(res.error || 'Could not sign trade accord.');
-      }
-    });
-    document.getElementById('btn-dip-cta')?.addEventListener('click', () => {
-      if (!isCustomNation && curLeader.ctaAction) {
-        curLeader.ctaAction();
-      } else {
+    renderDiplomacyModal({
+      elModal,
+      state,
+      ui: diplomacyUi,
+      getArt,
+      ensureArt,
+      openDealsDrawer: () => {
         activePolicyModal = null;
         activeTab = 'deals';
         drawerOpen = true;
         render();
-      }
-    });
-    document.getElementById('btn-close-policy')?.addEventListener('click', () => {
-      activePolicyModal = null;
-      renderModal();
+      },
+      openPolicyModal: (modal) => {
+        activePolicyModal = modal;
+        renderModal();
+      },
+      closeModal: () => {
+        activePolicyModal = null;
+      },
+      postHost,
+      spawnYieldFloat,
+      showToast,
+      render,
+      renderModal,
     });
     return;
   }
@@ -2838,10 +1859,10 @@ function renderHud() {
         ensureArt(countryArtKey(cc));
         const matchLeader = (Object.entries(LEADER_TO_CC) as [LeaderId, CountryId][]).find(([, lcc]) => lcc === cc);
         if (matchLeader) {
-          activeLeader = matchLeader[0];
-          activeDipCc = null;
+          diplomacyUi.activeLeader = matchLeader[0];
+          diplomacyUi.activeDipCc = null;
         } else {
-          activeDipCc = cc;
+          diplomacyUi.activeDipCc = cc;
         }
         activePolicyModal = 'diplomacy_roster';
         renderModal();

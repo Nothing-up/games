@@ -17,10 +17,7 @@ import {
 import type { WorldState } from '../../sim/types.ts';
 import { icon } from '../icons.ts';
 import type { SoundCue } from '../sound.ts';
-
-function esc(s: string): string {
-  return s.replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m] || m));
-}
+import { esc } from './html.ts';
 
 export interface HaggleModalCtx {
   elModal: HTMLElement;
