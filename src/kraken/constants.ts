@@ -1,5 +1,6 @@
 /** Pure types, layout coordinates, wave tables, and voice line IDs for Inky the Kraken. */
-import type { LineId } from './lines.ts';
+import { gameImage } from '../engine/assets.ts';
+import { ALTS, type LineId } from './lines.ts';
 
 export const W = 1600, H = 900;
 /**
