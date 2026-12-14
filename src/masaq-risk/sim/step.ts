@@ -20,6 +20,7 @@ import {
 import {
   ENGINE_VERSION,
   type AustraliaState,
+  type DealKind,
   type GameOutcome,
   type Order,
   type OrderRecord,
@@ -29,6 +30,7 @@ import {
   type PressureKind,
   type ReachSnapshot,
   type ScenarioId,
+  type SupplyLink,
   type WorldPressureOption,
   type WorldState,
 } from './types.ts';
@@ -417,13 +419,530 @@ export function buildEdithPressures(state: WorldState): WorldPressureOption[] {
   return options;
 }
 
+type OrderOf<K extends Order['c']> = Extract<Order, { c: K }>;
+
+const SHARED_DIPLOMATIC_BLOCS = new Set([
+  'APEC',
+  'Commonwealth',
+  'G20',
+  'CPTPP',
+  'RCEP',
+  'Five Eyes',
+  'AUKUS',
+  'The Quad',
+]);
+
+const DEAL_TFLOPS_GAIN: Partial<Record<DealKind, number>> = {
+  minerals_fabs: 0.5,
+  open_research: 0.35,
+  minerals_equipment: 0.25,
+  packaging_subsea: 0.2,
+};
+
+function pushDispatch(state: WorldState, title: string, text: string, who: 'canberra' | 'edith' = 'canberra') {
+  state.dispatches.unshift({ round: state.round, who, title, text });
+}
+
+function arcDealForLinks(links: readonly SupplyLink[], fallback: DealKind): DealKind {
+  if (links.includes('equipment')) return 'minerals_equipment';
+  if (links.includes('fabs')) return 'minerals_fabs';
+  if (links.includes('packaging') || links.includes('subsea')) return 'packaging_subsea';
+  if (links.includes('research')) return 'open_research';
+  return fallback;
+}
+
+type GovernancePolicyId = OrderOf<'governance'>['policy'];
+
+interface GovernancePolicySpec {
+  flag?:
+    | 'provenanceActPassed'
+    | 'custodianProtocolRatified'
+    | 'superCoInvestUnlocked'
+    | 'scope2MandatePassed'
+    | 'efficiencyFrameworkPassed';
+  alreadyError?: string;
+  budgetCost?: number;
+  budgetGain?: number;
+  diplomacyCost?: number;
+  costError: string;
+  consentDelta?: number;
+  usDepDrop?: number;
+  gridStabilityDelta?: number;
+  corpusGain?: number;
+  tflopsGain?: number;
+  title: string;
+  text: string;
+}
+
+const GOVERNANCE_POLICIES: Record<GovernancePolicyId, GovernancePolicySpec> = {
+  provenance_act: {
+    flag: 'provenanceActPassed',
+    alreadyError: 'High-Risk AI & Provenance Act is already law.',
+    budgetCost: 1.0,
+    diplomacyCost: 2,
+    costError: 'Need A$1.0B and 2 diplomacy.',
+    consentDelta: 8,
+    usDepDrop: 5,
+    title: 'Enacted High-Risk AI & Provenance Act',
+    text: 'Codified Oct 2025 copyright consent and mandatory training provenance (+8% consent integrity, halves foreign copyright lobbying).',
+  },
+  custodian_protocol: {
+    flag: 'custodianProtocolRatified',
+    alreadyError: 'First Nations Custodian Protocol already ratified.',
+    budgetCost: 0.5,
+    diplomacyCost: 1,
+    costError: 'Need A$0.5B and 1 diplomacy.',
+    consentDelta: 8,
+    corpusGain: 5,
+    title: 'Ratified AIATSIS / LDaCA Custodian Protocol',
+    text: 'First Nations language archives governed strictly on community terms (+8% consent, +5 corpus, unlocks Rung 4).',
+  },
+  corpus_drive: {
+    budgetCost: 1.0,
+    costError: 'Need A$1.0B for Consented Corpus Drive.',
+    corpusGain: 8,
+    consentDelta: 3,
+    title: 'Consented National Corpus Drive',
+    text: 'CSIRO Data61, Trove public-domain archives, and Nothing Up contributors added +8 consented corpus units.',
+  },
+  super_co_invest: {
+    flag: 'superCoInvestUnlocked',
+    alreadyError: 'Superannuation Co-Investment Mandate already active.',
+    diplomacyCost: 1,
+    costError: 'Need 1 diplomacy to convene super funds.',
+    budgetGain: 7.0,
+    title: 'Mobilised Superannuation Co-Investment (+A$7.0B)',
+    text: 'CSC, AustralianSuper, IFM & HESTA allocated domestic infrastructure capital from Australia’s A$4.1T super pool.',
+  },
+  scope2_mandate: {
+    flag: 'scope2MandatePassed',
+    alreadyError: 'Clean-Grid Data Centre Mandate already law.',
+    diplomacyCost: 1,
+    costError: 'Need 1 diplomacy to pass the Scope 2 Mandate.',
+    usDepDrop: 10,
+    gridStabilityDelta: 6,
+    tflopsGain: 0.25,
+    title: 'Enacted Scope 2 Clean-Grid Data Centre Mandate',
+    text: 'Closed the Safeguard Mechanism Scope 2 loophole: new >50 MW data centres must bring matching firm clean PPAs & report PUE (-10% US Dep, +0.25 TF/W).',
+  },
+  efficiency_framework: {
+    flag: 'efficiencyFrameworkPassed',
+    alreadyError: 'Ends of Inventions Efficiency Framework already active.',
+    budgetCost: 0.5,
+    diplomacyCost: 1,
+    costError: 'Need A$0.5B and 1 diplomacy.',
+    tflopsGain: 1.4,
+    usDepDrop: 6,
+    corpusGain: 4,
+    title: 'Adopted Ends of Inventions · Open Efficiency Framework',
+    text: 'Released free-for-use, non-resale training schedules & kernel benchmarks aligning AU data centres, AI startups, fine-tuners, and inference providers (+1.40 TF/W, -6% US Dep, +4 corpus).',
+  },
+};
+
+function applyOfferOrder(
+  state: WorldState,
+  order: OrderOf<'accept_offer' | 'reject_offer'>,
+  dtSec: number,
+): StepResult {
+  if (!state.pendingOffer || state.pendingOffer.id !== order.offerId) {
+    return { ok: false, error: 'No matching US hyperscaler offer is active.' };
+  }
+  const offer = state.pendingOffer;
+  state.pendingOffer = null;
+  recordOrder(state, order, dtSec);
+
+  if (order.c === 'accept_offer') {
+    state.au.rentedUsGw = round2(state.au.rentedUsGw + offer.headlineGw);
+    state.au.budgetB = round2(state.au.budgetB + offer.budgetBonus);
+    // In Training 1, cap US dependency at 98% on immediate accept so the player sees the red map & suburbs first!
+    const capDep = state.scenario === 'train_megawatts' ? 98 : 100;
+    state.au.usDependency = clamp(state.au.usDependency + offer.usDependencySpike, 0, capDep);
+    state.au.allocatedCleanGw = round2(state.au.allocatedCleanGw + offer.gridDrainGw);
+    state.au.consentIntegrity = clamp(state.au.consentIntegrity - offer.consentPenalty, 0, 100);
+    // Foreign hyperscaler racks drawing unbacked power destabilize the grid
+    const stabilityHit = unallocatedCleanGw(state.au) < 0 ? 22 : 8;
+    state.au.gridStability = clamp(state.au.gridStability - stabilityHit, 0, 100);
+    state.tally.offersAccepted += 1;
+    pushDispatch(
+      state,
+      `Accepted: ${offer.title}`,
+      `Headline capacity rose +${offer.headlineGw.toFixed(2)} GW, but US Dependency spiked +${offer.usDependencySpike}% and foreign racks claimed ${offer.gridDrainGw.toFixed(2)} GW of clean grid headroom.`,
+    );
+  } else {
+    state.au.diplomacy += 1;
+    state.au.consentIntegrity = clamp(state.au.consentIntegrity + 2, 0, 100);
+    state.au.usDependency = clamp(state.au.usDependency - 2, 0, 100);
+    state.tally.offersRejected += 1;
+    pushDispatch(
+      state,
+      `Declined: ${offer.title}`,
+      'Canberra declined the foreign lock-in subsidy, preserving clean grid headroom and consent integrity (+2%).',
+    );
+  }
+  return { ok: true };
+}
+
+function applyDealOrder(state: WorldState, order: OrderOf<'deal'>, dtSec: number): StepResult {
+  const { au } = state;
+  const country = state.countries[order.cc];
+  const err = canSignDeal(au, country, order.deal);
+  if (err) return { ok: false, error: err };
+  const spec = DEAL_SPECS[order.deal];
+  const sharedTable = country.blocs.some((b) => SHARED_DIPLOMATIC_BLOCS.has(b));
+  const dipCost = Math.max(0, spec.diplomacyCost - (sharedTable && spec.diplomacyCost > 1 ? 1 : 0));
+
+  au.minerals -= spec.mineralsCost;
+  au.budgetB = round2(au.budgetB - spec.budgetCost + spec.budgetGain);
+  au.diplomacy -= dipCost;
+  au.corpus += spec.corpusGain;
+  au.consentIntegrity = clamp(au.consentIntegrity + spec.consentGain, 0, 100);
+  au.usDependency = clamp(au.usDependency - spec.usDependencyDrop, 0, 100);
+  for (const link of spec.grantsLinks) au.supplyLinks[link] += 1;
+  const effGain = DEAL_TFLOPS_GAIN[order.deal] ?? 0;
+  if (effGain > 0) au.tflopsPerW = round2(au.tflopsPerW + effGain);
+
+  country.dealSigned = order.deal;
+  country.relation = clamp(country.relation + 12, -100, 100);
+  state.tradeArcs.push({ to: country.cc, deal: order.deal, round: state.round });
+  state.tally.dealsSigned += 1;
+  state.actionsLeft -= 1;
+  recordOrder(state, order, dtSec);
+  pushDispatch(
+    state,
+    `${spec.short} Accord with ${country.name}`,
+    `${spec.summary} ${sharedTable ? '(Shared diplomatic table reduced diplomatic cost.)' : ''}`.trim(),
+  );
+  return { ok: true };
+}
+
+function applyNegotiateOrder(state: WorldState, order: OrderOf<'negotiate'>, dtSec: number): StepResult {
+  const { au } = state;
+  const country = state.countries[order.cc];
+  const ev = evaluateNegotiation(au, country, order.give, order.get, order.tier);
+  if (!ev.ok) return { ok: false, error: ev.error || 'Negotiation terms rejected.' };
+  const giveSpec = NEGOTIATION_GIVES[order.give];
+  const getSpec = NEGOTIATION_GETS[order.get];
+
+  au.minerals -= ev.mineralsCost;
+  au.budgetB = round2(au.budgetB - ev.budgetCost + ev.budgetGain);
+  au.corpus = Math.max(0, au.corpus - ev.corpusCost + ev.corpusGain);
+  au.diplomacy = Math.max(0, au.diplomacy - ev.diplomacyCost + ev.diplomacyGain);
+  au.consentIntegrity = clamp(au.consentIntegrity + ev.consentGain, 0, 100);
+  au.usDependency = clamp(au.usDependency - ev.usDepDrop, 0, 100);
+  au.gridStability = clamp(au.gridStability + ev.stabilityGain, 0, 100);
+  if (ev.tflopsGain > 0) au.tflopsPerW = round2(au.tflopsPerW + ev.tflopsGain);
+  for (const link of ev.grantsLinks) au.supplyLinks[link] += 1;
+
+  const arcDeal = arcDealForLinks(ev.grantsLinks, 'minerals_export');
+  country.dealSigned = arcDeal;
+  country.relation = clamp(country.relation + ev.relationGain, -100, 100);
+  state.tradeArcs.push({ to: country.cc, deal: arcDeal, round: state.round });
+  state.tally.dealsSigned += 1;
+  state.actionsLeft -= 1;
+  recordOrder(state, order, dtSec);
+  pushDispatch(
+    state,
+    `Trade Accord · ${country.name} (${giveSpec.short} → ${getSpec.short})`,
+    `${ev.summary} ${getSpec.note}${ev.sharedTable ? ' (Shared diplomatic table cut diplomatic friction.)' : ''}`,
+  );
+  return { ok: true };
+}
+
+function applyRenegotiateOrder(state: WorldState, order: OrderOf<'renegotiate'>, dtSec: number): StepResult {
+  const { au } = state;
+  const deltas = {
+    mineralsDelta: order.mineralsDelta ?? 0,
+    budgetDelta: order.budgetDelta ?? 0,
+    diplomacyDelta: order.diplomacyDelta ?? 0,
+  };
+  const err = canRenegotiateTreaty(au, order.treaty, deltas);
+  if (err) return { ok: false, error: err };
+  const spec = TREATY_BY_ID[order.treaty];
+  const budgetCost = Math.max(0, round2(spec.budgetCost + deltas.budgetDelta));
+  const budgetGain = Math.max(0, round2(spec.budgetGain + (order.budgetGainDelta ?? 0)));
+  const mineralsCost = Math.max(0, spec.mineralsCost + deltas.mineralsDelta);
+  const diplomacyCost = Math.max(0, spec.diplomacyCost + deltas.diplomacyDelta);
+  const usDepDrop = spec.usDependencyDrop + (order.bonusUsDepDrop ?? 0);
+
+  au.budgetB = round2(au.budgetB - budgetCost + budgetGain);
+  au.minerals -= mineralsCost;
+  au.diplomacy -= diplomacyCost;
+  au.corpus = Math.max(0, au.corpus + spec.corpusGain + (order.corpusDelta ?? 0));
+  au.consentIntegrity = clamp(au.consentIntegrity + spec.consentGain + (order.consentDelta ?? 0), 0, 100);
+  au.usDependency = clamp(au.usDependency - usDepDrop, 0, 100);
+  for (const link of spec.grantsLinks) au.supplyLinks[link] += 1;
+  const baseTflops = spec.grantsLinks.some((l) => l === 'fabs' || l === 'equipment' || l === 'research') ? 0.25 : 0;
+  const totalTflops = round2(baseTflops + (order.tflopsDelta ?? 0));
+  if (totalTflops > 0) au.tflopsPerW = round2(au.tflopsPerW + totalTflops);
+  au.treatiesRenegotiated.push(spec.id);
+
+  // Light up a trade arc to the lead partner if not already drawn
+  const leadCc = spec.partners[0];
+  if (leadCc && !state.tradeArcs.some((a) => a.to === leadCc)) {
+    state.tradeArcs.push({ to: leadCc, deal: arcDealForLinks(spec.grantsLinks, 'open_research'), round: state.round });
+  }
+  state.tally.treatiesRenegotiated += 1;
+  state.actionsLeft -= 1;
+  recordOrder(state, order, dtSec);
+  pushDispatch(state, `Renegotiated: ${spec.name}`, spec.renegotiatedTerms);
+  return { ok: true };
+}
+
+function applyHaggleCollapseOrder(state: WorldState, order: OrderOf<'haggle_collapse'>, dtSec: number): StepResult {
+  const { au } = state;
+  const spec = TREATY_BY_ID[order.treaty];
+  if (!spec) return { ok: false, error: 'Unknown treaty.' };
+  au.diplomacy = Math.max(0, au.diplomacy - 1);
+  const leadCc = spec.partners[0];
+  if (leadCc && state.countries[leadCc]) {
+    state.countries[leadCc].relation = clamp(state.countries[leadCc].relation - 10, -100, 100);
+  }
+  state.actionsLeft -= 1;
+  recordOrder(state, order, dtSec);
+  pushDispatch(
+    state,
+    `Talks Collapsed: ${spec.short} (Status Quo Prevails)`,
+    `${order.reason} No treaty upgrade was signed (-1 Diplomacy, bilateral relation cooled).`,
+  );
+  return { ok: true };
+}
+
+function applyEnergyOrder(state: WorldState, order: OrderOf<'energy'>, dtSec: number): StepResult {
+  const { au } = state;
+  const err = canBuildEnergy(au, order.project);
+  if (err) return { ok: false, error: err };
+  const spec = ENERGY_BY_ID[order.project];
+  au.budgetB = round2(au.budgetB - spec.budgetCost);
+  au.minerals -= spec.mineralsCost;
+  state.actionsLeft -= 1;
+  recordOrder(state, order, dtSec);
+  if (state.scenario === 'train_megawatts' && spec.buildYears > 0) {
+    au.constructionQueue.push({
+      kind: 'energy',
+      id: spec.id,
+      name: spec.name,
+      roundsLeft: spec.buildYears,
+      totalRounds: spec.buildYears,
+    });
+    pushDispatch(
+      state,
+      `Contracted PPA: ${spec.name}`,
+      `Under construction (${spec.buildYears} yr lead time) — will add +${spec.cleanGw.toFixed(2)} GW firm clean power once connected.`,
+    );
+  } else {
+    completeEnergyProject(state, spec.id);
+  }
+  return { ok: true };
+}
+
+function applyDataCentreOrder(state: WorldState, order: OrderOf<'datacentre'>, dtSec: number): StepResult {
+  const { au } = state;
+  const err = canBuildDataCentre(au, order.dc);
+  if (err) return { ok: false, error: err };
+  const spec = DC_BY_ID[order.dc];
+  au.budgetB = round2(au.budgetB - spec.budgetCost);
+  au.minerals -= spec.mineralsCost;
+  au.allocatedCleanGw = round2(au.allocatedCleanGw + spec.cleanGwRequired);
+  state.actionsLeft -= 1;
+  recordOrder(state, order, dtSec);
+  if (state.scenario === 'train_megawatts' && spec.buildYears > 0) {
+    au.constructionQueue.push({
+      kind: 'datacentre',
+      id: spec.id,
+      name: spec.name,
+      roundsLeft: spec.buildYears,
+      totalRounds: spec.buildYears,
+    });
+    pushDispatch(
+      state,
+      `Breaking Ground: ${spec.name}`,
+      `Reserved ${spec.cleanGwRequired.toFixed(2)} GW firm clean power (${spec.buildYears} yr build) — +${spec.sovereignGw.toFixed(2)} GW Australian-owned compute online next year.`,
+    );
+  } else {
+    completeDataCentre(state, spec.id);
+  }
+  return { ok: true };
+}
+
+function applyModelOrder(state: WorldState, order: OrderOf<'model'>, dtSec: number): StepResult {
+  const { au } = state;
+  const err = canTrainModel(au, order.rung);
+  if (err) return { ok: false, error: err };
+  const spec = RUNG_BY_ID[order.rung];
+  au.budgetB = round2(au.budgetB - spec.budgetCost);
+  au.corpus -= spec.corpusRequired;
+  au.usDependency = clamp(au.usDependency - spec.usDependencyDrop, 0, 100);
+  if (spec.id === 'rung1_ned_kelly' || spec.id === 'rung2_edith_cowan') {
+    au.consentIntegrity = clamp(au.consentIntegrity + 4, 0, 100);
+  } else if (spec.id === 'rung4_first_nations') {
+    au.consentIntegrity = clamp(au.consentIntegrity + 8, 0, 100);
+  }
+  au.modelsTrained.push(spec.id);
+  state.tally.modelsTrained += 1;
+  state.actionsLeft -= 1;
+  recordOrder(state, order, dtSec);
+  pushDispatch(state, `Deployed ${spec.name}`, `${spec.models} running onshore. US Dependency -${spec.usDependencyDrop}%.`);
+  return { ok: true };
+}
+
+function applyGovernanceOrder(state: WorldState, order: OrderOf<'governance'>, dtSec: number): StepResult {
+  const { au } = state;
+  const spec = GOVERNANCE_POLICIES[order.policy];
+  if (!spec) return { ok: true };
+  if (spec.flag && au[spec.flag]) return { ok: false, error: spec.alreadyError || 'Policy already active.' };
+  const budgetCost = spec.budgetCost ?? 0;
+  const dipCost = spec.diplomacyCost ?? 0;
+  if (au.budgetB < budgetCost || au.diplomacy < dipCost) {
+    return { ok: false, error: spec.costError };
+  }
+  if (budgetCost || spec.budgetGain) au.budgetB = round2(au.budgetB - budgetCost + (spec.budgetGain ?? 0));
+  if (dipCost) au.diplomacy -= dipCost;
+  if (spec.flag) au[spec.flag] = true;
+  if (spec.consentDelta) au.consentIntegrity = clamp(au.consentIntegrity + spec.consentDelta, 0, 100);
+  if (spec.usDepDrop) au.usDependency = clamp(au.usDependency - spec.usDepDrop, 0, 100);
+  if (spec.gridStabilityDelta) au.gridStability = clamp(au.gridStability + spec.gridStabilityDelta, 0, 100);
+  if (spec.corpusGain) au.corpus += spec.corpusGain;
+  if (spec.tflopsGain) au.tflopsPerW = round2(au.tflopsPerW + spec.tflopsGain);
+  state.actionsLeft -= 1;
+  recordOrder(state, order, dtSec);
+  pushDispatch(state, spec.title, spec.text);
+  return { ok: true };
+}
+
+function applyGovGrantOrder(state: WorldState, order: OrderOf<'gov_grant'>, dtSec: number): StepResult {
+  const { au } = state;
+  if (!Array.isArray(au.govGrantsWon)) au.govGrantsWon = [];
+  const err = canClaimGovGrant(au, order.program);
+  if (err) return { ok: false, error: err };
+  const prog = GOV_PROGRAM_BY_ID[order.program];
+  if (order.score < prog.threshold) {
+    return { ok: false, error: `Pitch readiness (${order.score}%) is below ${prog.threshold}% approval threshold.` };
+  }
+  const awardB = clamp(round2(order.budgetAwardB), prog.baseBudgetB, round2(prog.baseBudgetB + 0.6));
+  au.govGrantsWon.push(order.program);
+  au.budgetB = round2(au.budgetB + awardB);
+  if (prog.bonusUsDepDrop > 0) au.usDependency = clamp(au.usDependency - prog.bonusUsDepDrop, 0, 100);
+  if (prog.bonusGridStability > 0) au.gridStability = clamp(au.gridStability + prog.bonusGridStability, 0, 100);
+  if (prog.bonusCorpus > 0) au.corpus += prog.bonusCorpus;
+  if (prog.bonusTflopsPerW > 0) au.tflopsPerW = round2(au.tflopsPerW + prog.bonusTflopsPerW);
+  state.actionsLeft -= 1;
+  recordOrder(state, order, dtSec);
+
+  const extras: string[] = [];
+  if (prog.bonusUsDepDrop > 0) extras.push(`-${prog.bonusUsDepDrop}% US Dep`);
+  if (prog.bonusGridStability > 0) extras.push(`+${prog.bonusGridStability}% Stability`);
+  if (prog.bonusCorpus > 0) extras.push(`+${prog.bonusCorpus} Corpus`);
+  if (prog.bonusTflopsPerW > 0) extras.push(`+${prog.bonusTflopsPerW.toFixed(2)} TF/W`);
+  pushDispatch(
+    state,
+    `Gov AI Funding Approved: ${prog.short} (+A$${awardB.toFixed(1)}B)`,
+    `${prog.agency} approved Australia’s pitch (${order.score}% readiness) via ${prog.instrument}.${extras.length ? ` Bonus: ${extras.join(', ')}.` : ''}`,
+  );
+  return { ok: true };
+}
+
+function applyCoalitionOrder(state: WorldState, order: OrderOf<'coalition_recruit'>, dtSec: number): StepResult {
+  const { au } = state;
+  if (!au.coalition) {
+    au.coalition = {
+      investorsRecruited: [],
+      nrfMatched: false,
+      datacentresRecruited: [],
+      universitiesRecruited: [],
+      cohortLaunched: false,
+    };
+  }
+  const co = au.coalition;
+  const label = order.partnerName || order.partnerId || order.pillar;
+
+  switch (order.pillar) {
+    case 'investors': {
+      const id = order.partnerId || 'investor';
+      if (co.investorsRecruited.includes(id)) return { ok: false, error: `${label} is already in the Coalition.` };
+      co.investorsRecruited.push(id);
+      au.budgetB = round2(au.budgetB + 0.25);
+      au.usDependency = clamp(au.usDependency - 2, 0, 100);
+      recordOrder(state, order, dtSec);
+      pushDispatch(
+        state,
+        `Coalition Co-Investor Joined: ${label}`,
+        `${label} committed private capital to the Australian University 1B Startup Pool (A$25k compute credit for 10% equity @ A$250k valuation).`,
+      );
+      return { ok: true };
+    }
+    case 'nrf': {
+      if (co.nrfMatched) return { ok: false, error: 'NRF 1:1 matching is already unlocked.' };
+      if (co.investorsRecruited.length < 2) {
+        return { ok: false, error: 'Recruit at least 2 proven NRF co-investors first so the NRF can match 1:1.' };
+      }
+      co.nrfMatched = true;
+      au.budgetB = round2(au.budgetB + 1.0);
+      au.usDependency = clamp(au.usDependency - 4, 0, 100);
+      recordOrder(state, order, dtSec);
+      pushDispatch(
+        state,
+        'NRF 1:1 Matching Unlocked for University 1B Cohort',
+        'The National Reconstruction Fund matched the private co-investor pool 1:1, anchoring sovereign compute-for-equity across Australian university startups.',
+      );
+      return { ok: true };
+    }
+    case 'datacentres': {
+      const id = order.partnerId || 'dc';
+      if (co.datacentresRecruited.includes(id)) return { ok: false, error: `${label} is already in the Coalition.` };
+      co.datacentresRecruited.push(id);
+      au.tflopsPerW = round2(au.tflopsPerW + 0.12);
+      au.usDependency = clamp(au.usDependency - 2, 0, 100);
+      recordOrder(state, order, dtSec);
+      pushDispatch(
+        state,
+        `Australian Data Centre Joined: ${label}`,
+        `${label} joined the Coalition of the Willing to supply A$25k onshore compute credit blocks for student 1B model startups (+0.12 TF/W).`,
+      );
+      return { ok: true };
+    }
+    case 'universities': {
+      const id = order.partnerId || 'uni';
+      if (co.universitiesRecruited.includes(id)) return { ok: false, error: `${label} is already in the Coalition.` };
+      co.universitiesRecruited.push(id);
+      au.corpus += 2;
+      au.consentIntegrity = clamp(au.consentIntegrity + 2, 0, 100);
+      recordOrder(state, order, dtSec);
+      pushDispatch(
+        state,
+        `University Partner Joined: ${label}`,
+        `${label} opened the sovereign 1B Language Model Startup track to students with founder-friendly IP terms (+2 corpus, +2% consent integrity).`,
+      );
+      return { ok: true };
+    }
+    case 'launch_cohort': {
+      if (co.cohortLaunched) return { ok: false, error: 'Inaugural 1B University Startup Cohort already launched.' };
+      if (co.investorsRecruited.length < 2) return { ok: false, error: 'Recruit at least 2 NRF co-investors first.' };
+      if (!co.nrfMatched) return { ok: false, error: 'Unlock 1:1 NRF matching first.' };
+      if (co.datacentresRecruited.length < 2) return { ok: false, error: 'Recruit at least 2 Australian-owned data centres first.' };
+      if (co.universitiesRecruited.length < 3) return { ok: false, error: 'Recruit at least 3 Australian universities first.' };
+      co.cohortLaunched = true;
+      au.efficiencyFrameworkPassed = true;
+      au.sovereignGw = round2(au.sovereignGw + 0.15);
+      au.usDependency = clamp(au.usDependency - 12, 0, 100);
+      au.consentIntegrity = clamp(au.consentIntegrity + 6, 0, 100);
+      au.corpus += 6;
+      recordOrder(state, order, dtSec);
+      pushDispatch(
+        state,
+        'Launched: Australian University 1B Model Startup Cohort!',
+        '100 student AI startups funded at A$250k valuation (A$25k AU data-centre compute credits for 10% equity, 1:1 NRF matched), building 1B models with Nothing Up & Ends of Invention — custom charter, consented corpus, tool calling, harness & safety.',
+      );
+      return { ok: true };
+    }
+  }
+}
+
 /**
  * Apply a single discrete Order to WorldState (mutates state deterministically).
  */
 export function applyOrder(state: WorldState, order: Order, dtSec = 2.0): StepResult {
   if (state.outcome) return { ok: false, error: 'Game has already ended.' };
 
-  // Edith's world turn can only be applied when awaitingEdith is true
   if (order.c === 'edith_turn') {
     if (!state.awaitingEdith) return { ok: false, error: 'Not currently awaiting Edith Cowan turn.' };
     recordOrder(state, order, dtSec);
@@ -438,51 +957,12 @@ export function applyOrder(state: WorldState, order: Order, dtSec = 2.0): StepRe
     return { ok: false, error: 'Waiting for Edith Cowan to resolve the world turn.' };
   }
 
-  // Pending US Poisoned Chalice offer must be answered (accept/reject) before other actions or ending round
   if (order.c === 'accept_offer' || order.c === 'reject_offer') {
-    if (!state.pendingOffer || state.pendingOffer.id !== order.offerId) {
-      return { ok: false, error: 'No matching US hyperscaler offer is active.' };
-    }
-    const offer = state.pendingOffer;
-    state.pendingOffer = null;
-    recordOrder(state, order, dtSec);
-
-    if (order.c === 'accept_offer') {
-      state.au.rentedUsGw = round2(state.au.rentedUsGw + offer.headlineGw);
-      state.au.budgetB = round2(state.au.budgetB + offer.budgetBonus);
-      // In Training 1, cap US dependency at 98% on immediate accept so the player sees the red map & suburbs first!
-      const capDep = state.scenario === 'train_megawatts' ? 98 : 100;
-      state.au.usDependency = clamp(state.au.usDependency + offer.usDependencySpike, 0, capDep);
-      state.au.allocatedCleanGw = round2(state.au.allocatedCleanGw + offer.gridDrainGw);
-      state.au.consentIntegrity = clamp(state.au.consentIntegrity - offer.consentPenalty, 0, 100);
-      if (unallocatedCleanGw(state.au) < 0) {
-        // Foreign hyperscaler racks drawing unbacked power destabilize the grid
-        state.au.gridStability = clamp(state.au.gridStability - 22, 0, 100);
-      } else {
-        state.au.gridStability = clamp(state.au.gridStability - 8, 0, 100);
-      }
-      state.tally.offersAccepted += 1;
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: `Accepted: ${offer.title}`,
-        text: `Headline capacity rose +${offer.headlineGw.toFixed(2)} GW, but US Dependency spiked +${offer.usDependencySpike}% and foreign racks claimed ${offer.gridDrainGw.toFixed(2)} GW of clean grid headroom.`,
-      });
-    } else {
-      state.au.diplomacy += 1;
-      state.au.consentIntegrity = clamp(state.au.consentIntegrity + 2, 0, 100);
-      state.au.usDependency = clamp(state.au.usDependency - 2, 0, 100);
-      state.tally.offersRejected += 1;
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: `Declined: ${offer.title}`,
-        text: `Canberra declined the foreign lock-in subsidy, preserving clean grid headroom and consent integrity (+2%).`,
-      });
-    }
+    const res = applyOfferOrder(state, order, dtSec);
+    if (!res.ok) return res;
     updateTally(state);
     state.outcome = checkOutcome(state);
-    return { ok: true };
+    return res;
   }
 
   if (state.pendingOffer) {
@@ -502,446 +982,23 @@ export function applyOrder(state: WorldState, order: Order, dtSec = 2.0): StepRe
     return { ok: false, error: 'No actions remaining this round. End the round to face Edith Cowan.' };
   }
 
-  const { au } = state;
-
-  if (order.c === 'deal') {
-    const country = state.countries[order.cc];
-    const err = canSignDeal(au, country, order.deal);
-    if (err) return { ok: false, error: err };
-    const spec = DEAL_SPECS[order.deal];
-    const sharedTable = country.blocs.some((b) =>
-      ['APEC', 'Commonwealth', 'G20', 'CPTPP', 'RCEP', 'Five Eyes', 'AUKUS', 'The Quad'].includes(b),
-    );
-    const dipCost = Math.max(0, spec.diplomacyCost - (sharedTable && spec.diplomacyCost > 1 ? 1 : 0));
-
-    au.minerals -= spec.mineralsCost;
-    au.budgetB = round2(au.budgetB - spec.budgetCost + spec.budgetGain);
-    au.diplomacy -= dipCost;
-    au.corpus += spec.corpusGain;
-    au.consentIntegrity = clamp(au.consentIntegrity + spec.consentGain, 0, 100);
-    au.usDependency = clamp(au.usDependency - spec.usDependencyDrop, 0, 100);
-    for (const link of spec.grantsLinks) {
-      au.supplyLinks[link] += 1;
-    }
-    const effGain =
-      order.deal === 'minerals_fabs'
-        ? 0.5
-        : order.deal === 'open_research'
-          ? 0.35
-          : order.deal === 'minerals_equipment'
-            ? 0.25
-            : order.deal === 'packaging_subsea'
-              ? 0.2
-              : 0;
-    if (effGain > 0) {
-      au.tflopsPerW = round2(au.tflopsPerW + effGain);
-    }
-    country.dealSigned = order.deal;
-    country.relation = clamp(country.relation + 12, -100, 100);
-    state.tradeArcs.push({ to: country.cc, deal: order.deal, round: state.round });
-    state.tally.dealsSigned += 1;
-    state.actionsLeft -= 1;
-    recordOrder(state, order, dtSec);
-    state.dispatches.unshift({
-      round: state.round,
-      who: 'canberra',
-      title: `${spec.short} Accord with ${country.name}`,
-      text: `${spec.summary} ${sharedTable ? '(Shared diplomatic table reduced diplomatic cost.)' : ''}`.trim(),
-    });
-  } else if (order.c === 'negotiate') {
-    const country = state.countries[order.cc];
-    const ev = evaluateNegotiation(au, country, order.give, order.get, order.tier);
-    if (!ev.ok) return { ok: false, error: ev.error || 'Negotiation terms rejected.' };
-    const giveSpec = NEGOTIATION_GIVES[order.give];
-    const getSpec = NEGOTIATION_GETS[order.get];
-
-    au.minerals -= ev.mineralsCost;
-    au.budgetB = round2(au.budgetB - ev.budgetCost + ev.budgetGain);
-    au.corpus = Math.max(0, au.corpus - ev.corpusCost + ev.corpusGain);
-    au.diplomacy = Math.max(0, au.diplomacy - ev.diplomacyCost + ev.diplomacyGain);
-    au.consentIntegrity = clamp(au.consentIntegrity + ev.consentGain, 0, 100);
-    au.usDependency = clamp(au.usDependency - ev.usDepDrop, 0, 100);
-    au.gridStability = clamp(au.gridStability + ev.stabilityGain, 0, 100);
-    if (ev.tflopsGain > 0) {
-      au.tflopsPerW = round2(au.tflopsPerW + ev.tflopsGain);
-    }
-    for (const link of ev.grantsLinks) {
-      au.supplyLinks[link] += 1;
-    }
-
-    const arcDeal = ev.grantsLinks.includes('equipment')
-      ? 'minerals_equipment'
-      : ev.grantsLinks.includes('fabs')
-        ? 'minerals_fabs'
-        : ev.grantsLinks.includes('packaging') || ev.grantsLinks.includes('subsea')
-          ? 'packaging_subsea'
-          : ev.grantsLinks.includes('research')
-            ? 'open_research'
-            : 'minerals_export';
-    country.dealSigned = arcDeal;
-    country.relation = clamp(country.relation + ev.relationGain, -100, 100);
-    state.tradeArcs.push({ to: country.cc, deal: arcDeal, round: state.round });
-    state.tally.dealsSigned += 1;
-    state.actionsLeft -= 1;
-    recordOrder(state, order, dtSec);
-    state.dispatches.unshift({
-      round: state.round,
-      who: 'canberra',
-      title: `Trade Accord · ${country.name} (${giveSpec.short} → ${getSpec.short})`,
-      text: `${ev.summary} ${getSpec.note}${ev.sharedTable ? ' (Shared diplomatic table cut diplomatic friction.)' : ''}`,
-    });
-  } else if (order.c === 'renegotiate') {
-    const deltas = {
-      mineralsDelta: order.mineralsDelta ?? 0,
-      budgetDelta: order.budgetDelta ?? 0,
-      diplomacyDelta: order.diplomacyDelta ?? 0,
-    };
-    const err = canRenegotiateTreaty(au, order.treaty, deltas);
-    if (err) return { ok: false, error: err };
-    const spec = TREATY_BY_ID[order.treaty];
-    const budgetCost = Math.max(0, round2(spec.budgetCost + deltas.budgetDelta));
-    const budgetGain = Math.max(0, round2(spec.budgetGain + (order.budgetGainDelta ?? 0)));
-    const mineralsCost = Math.max(0, spec.mineralsCost + deltas.mineralsDelta);
-    const diplomacyCost = Math.max(0, spec.diplomacyCost + deltas.diplomacyDelta);
-    const usDepDrop = spec.usDependencyDrop + (order.bonusUsDepDrop ?? 0);
-    au.budgetB = round2(au.budgetB - budgetCost + budgetGain);
-    au.minerals -= mineralsCost;
-    au.diplomacy -= diplomacyCost;
-    au.corpus = Math.max(0, au.corpus + spec.corpusGain + (order.corpusDelta ?? 0));
-    au.consentIntegrity = clamp(au.consentIntegrity + spec.consentGain + (order.consentDelta ?? 0), 0, 100);
-    au.usDependency = clamp(au.usDependency - usDepDrop, 0, 100);
-    for (const link of spec.grantsLinks) {
-      au.supplyLinks[link] += 1;
-    }
-    const baseTflops = spec.grantsLinks.some((l) => l === 'fabs' || l === 'equipment' || l === 'research') ? 0.25 : 0;
-    const totalTflops = round2(baseTflops + (order.tflopsDelta ?? 0));
-    if (totalTflops > 0) {
-      au.tflopsPerW = round2(au.tflopsPerW + totalTflops);
-    }
-    au.treatiesRenegotiated.push(spec.id);
-    // Light up a trade arc to the lead partner if not already drawn
-    const leadCc = spec.partners[0];
-    if (leadCc && !state.tradeArcs.some((a) => a.to === leadCc)) {
-      const arcDeal = spec.grantsLinks.includes('equipment')
-        ? 'minerals_equipment'
-        : spec.grantsLinks.includes('fabs')
-          ? 'minerals_fabs'
-          : spec.grantsLinks.includes('subsea')
-            ? 'packaging_subsea'
-            : 'open_research';
-      state.tradeArcs.push({ to: leadCc, deal: arcDeal, round: state.round });
-    }
-    state.tally.treatiesRenegotiated += 1;
-    state.actionsLeft -= 1;
-    recordOrder(state, order, dtSec);
-    state.dispatches.unshift({
-      round: state.round,
-      who: 'canberra',
-      title: `Renegotiated: ${spec.name}`,
-      text: spec.renegotiatedTerms,
-    });
-  } else if (order.c === 'haggle_collapse') {
-    const spec = TREATY_BY_ID[order.treaty];
-    if (!spec) return { ok: false, error: 'Unknown treaty.' };
-    au.diplomacy = Math.max(0, au.diplomacy - 1);
-    const leadCc = spec.partners[0];
-    if (leadCc && state.countries[leadCc]) {
-      state.countries[leadCc].relation = clamp(state.countries[leadCc].relation - 10, -100, 100);
-    }
-    state.actionsLeft -= 1;
-    recordOrder(state, order, dtSec);
-    state.dispatches.unshift({
-      round: state.round,
-      who: 'canberra',
-      title: `Talks Collapsed: ${spec.short} (Status Quo Prevails)`,
-      text: `${order.reason} No treaty upgrade was signed (-1 Diplomacy, bilateral relation cooled).`,
-    });
-  } else if (order.c === 'energy') {
-    const err = canBuildEnergy(au, order.project);
-    if (err) return { ok: false, error: err };
-    const spec = ENERGY_BY_ID[order.project];
-    au.budgetB = round2(au.budgetB - spec.budgetCost);
-    au.minerals -= spec.mineralsCost;
-    state.actionsLeft -= 1;
-    recordOrder(state, order, dtSec);
-    if (state.scenario === 'train_megawatts' && spec.buildYears > 0) {
-      au.constructionQueue.push({
-        kind: 'energy',
-        id: spec.id,
-        name: spec.name,
-        roundsLeft: spec.buildYears,
-        totalRounds: spec.buildYears,
-      });
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: `Contracted PPA: ${spec.name}`,
-        text: `Under construction (${spec.buildYears} yr lead time) — will add +${spec.cleanGw.toFixed(2)} GW firm clean power once connected.`,
-      });
-    } else {
-      completeEnergyProject(state, spec.id);
-    }
-  } else if (order.c === 'datacentre') {
-    const err = canBuildDataCentre(au, order.dc);
-    if (err) return { ok: false, error: err };
-    const spec = DC_BY_ID[order.dc];
-    au.budgetB = round2(au.budgetB - spec.budgetCost);
-    au.minerals -= spec.mineralsCost;
-    au.allocatedCleanGw = round2(au.allocatedCleanGw + spec.cleanGwRequired);
-    state.actionsLeft -= 1;
-    recordOrder(state, order, dtSec);
-    if (state.scenario === 'train_megawatts' && spec.buildYears > 0) {
-      au.constructionQueue.push({
-        kind: 'datacentre',
-        id: spec.id,
-        name: spec.name,
-        roundsLeft: spec.buildYears,
-        totalRounds: spec.buildYears,
-      });
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: `Breaking Ground: ${spec.name}`,
-        text: `Reserved ${spec.cleanGwRequired.toFixed(2)} GW firm clean power (${spec.buildYears} yr build) — +${spec.sovereignGw.toFixed(2)} GW Australian-owned compute online next year.`,
-      });
-    } else {
-      completeDataCentre(state, spec.id);
-    }
-  } else if (order.c === 'model') {
-    const err = canTrainModel(au, order.rung);
-    if (err) return { ok: false, error: err };
-    const spec = RUNG_BY_ID[order.rung];
-    au.budgetB = round2(au.budgetB - spec.budgetCost);
-    au.corpus -= spec.corpusRequired;
-    au.usDependency = clamp(au.usDependency - spec.usDependencyDrop, 0, 100);
-    if (spec.id === 'rung1_ned_kelly' || spec.id === 'rung2_edith_cowan') {
-      au.consentIntegrity = clamp(au.consentIntegrity + 4, 0, 100);
-    } else if (spec.id === 'rung4_first_nations') {
-      au.consentIntegrity = clamp(au.consentIntegrity + 8, 0, 100);
-    }
-    au.modelsTrained.push(spec.id);
-    state.tally.modelsTrained += 1;
-    state.actionsLeft -= 1;
-    recordOrder(state, order, dtSec);
-    state.dispatches.unshift({
-      round: state.round,
-      who: 'canberra',
-      title: `Deployed ${spec.name}`,
-      text: `${spec.models} running onshore. US Dependency -${spec.usDependencyDrop}%.`,
-    });
-  } else if (order.c === 'governance') {
-    if (order.policy === 'provenance_act') {
-      if (au.provenanceActPassed) return { ok: false, error: 'High-Risk AI & Provenance Act is already law.' };
-      if (au.budgetB < 1.0 || au.diplomacy < 2) return { ok: false, error: 'Need A$1.0B and 2 diplomacy.' };
-      au.budgetB = round2(au.budgetB - 1.0);
-      au.diplomacy -= 2;
-      au.provenanceActPassed = true;
-      au.consentIntegrity = clamp(au.consentIntegrity + 8, 0, 100);
-      au.usDependency = clamp(au.usDependency - 5, 0, 100);
-      state.actionsLeft -= 1;
-      recordOrder(state, order, dtSec);
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: 'Enacted High-Risk AI & Provenance Act',
-        text: 'Codified Oct 2025 copyright consent and mandatory training provenance (+8% consent integrity, halves foreign copyright lobbying).',
-      });
-    } else if (order.policy === 'custodian_protocol') {
-      if (au.custodianProtocolRatified) return { ok: false, error: 'First Nations Custodian Protocol already ratified.' };
-      if (au.budgetB < 0.5 || au.diplomacy < 1) return { ok: false, error: 'Need A$0.5B and 1 diplomacy.' };
-      au.budgetB = round2(au.budgetB - 0.5);
-      au.diplomacy -= 1;
-      au.custodianProtocolRatified = true;
-      au.consentIntegrity = clamp(au.consentIntegrity + 8, 0, 100);
-      au.corpus += 5;
-      state.actionsLeft -= 1;
-      recordOrder(state, order, dtSec);
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: 'Ratified AIATSIS / LDaCA Custodian Protocol',
-        text: 'First Nations language archives governed strictly on community terms (+8% consent, +5 corpus, unlocks Rung 4).',
-      });
-    } else if (order.policy === 'corpus_drive') {
-      if (au.budgetB < 1.0) return { ok: false, error: 'Need A$1.0B for Consented Corpus Drive.' };
-      au.budgetB = round2(au.budgetB - 1.0);
-      au.corpus += 8;
-      au.consentIntegrity = clamp(au.consentIntegrity + 3, 0, 100);
-      state.actionsLeft -= 1;
-      recordOrder(state, order, dtSec);
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: 'Consented National Corpus Drive',
-        text: 'CSIRO Data61, Trove public-domain archives, and Nothing Up contributors added +8 consented corpus units.',
-      });
-    } else if (order.policy === 'super_co_invest') {
-      if (au.superCoInvestUnlocked) return { ok: false, error: 'Superannuation Co-Investment Mandate already active.' };
-      if (au.diplomacy < 1) return { ok: false, error: 'Need 1 diplomacy to convene super funds.' };
-      au.diplomacy -= 1;
-      au.superCoInvestUnlocked = true;
-      au.budgetB = round2(au.budgetB + 7.0);
-      state.actionsLeft -= 1;
-      recordOrder(state, order, dtSec);
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: 'Mobilised Superannuation Co-Investment (+A$7.0B)',
-        text: 'CSC, AustralianSuper, IFM & HESTA allocated domestic infrastructure capital from Australia’s A$4.1T super pool.',
-      });
-    } else if (order.policy === 'scope2_mandate') {
-      if (au.scope2MandatePassed) return { ok: false, error: 'Clean-Grid Data Centre Mandate already law.' };
-      if (au.diplomacy < 1) return { ok: false, error: 'Need 1 diplomacy to pass the Scope 2 Mandate.' };
-      au.diplomacy -= 1;
-      au.scope2MandatePassed = true;
-      au.usDependency = clamp(au.usDependency - 10, 0, 100);
-      au.gridStability = clamp(au.gridStability + 6, 0, 100);
-      au.tflopsPerW = round2(au.tflopsPerW + 0.25);
-      state.actionsLeft -= 1;
-      recordOrder(state, order, dtSec);
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: 'Enacted Scope 2 Clean-Grid Data Centre Mandate',
-        text: 'Closed the Safeguard Mechanism Scope 2 loophole: new >50 MW data centres must bring matching firm clean PPAs & report PUE (-10% US Dep, +0.25 TF/W).',
-      });
-    } else if (order.policy === 'efficiency_framework') {
-      if (au.efficiencyFrameworkPassed) return { ok: false, error: 'Ends of Inventions Efficiency Framework already active.' };
-      if (au.budgetB < 0.5 || au.diplomacy < 1) return { ok: false, error: 'Need A$0.5B and 1 diplomacy.' };
-      au.budgetB = round2(au.budgetB - 0.5);
-      au.diplomacy -= 1;
-      au.efficiencyFrameworkPassed = true;
-      au.tflopsPerW = round2(au.tflopsPerW + 1.4);
-      au.usDependency = clamp(au.usDependency - 6, 0, 100);
-      au.corpus += 4;
-      state.actionsLeft -= 1;
-      recordOrder(state, order, dtSec);
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: 'Adopted Ends of Inventions · Open Efficiency Framework',
-        text: 'Released free-for-use, non-resale training schedules & kernel benchmarks aligning AU data centres, AI startups, fine-tuners, and inference providers (+1.40 TF/W, -6% US Dep, +4 corpus).',
-      });
-    }
-  } else if (order.c === 'gov_grant') {
-    if (!Array.isArray(au.govGrantsWon)) au.govGrantsWon = [];
-    const err = canClaimGovGrant(au, order.program);
-    if (err) return { ok: false, error: err };
-    const prog = GOV_PROGRAM_BY_ID[order.program];
-    if (order.score < prog.threshold) {
-      return { ok: false, error: `Pitch readiness (${order.score}%) is below ${prog.threshold}% approval threshold.` };
-    }
-    const awardB = clamp(round2(order.budgetAwardB), prog.baseBudgetB, round2(prog.baseBudgetB + 0.6));
-    au.govGrantsWon.push(order.program);
-    au.budgetB = round2(au.budgetB + awardB);
-    if (prog.bonusUsDepDrop > 0) au.usDependency = clamp(au.usDependency - prog.bonusUsDepDrop, 0, 100);
-    if (prog.bonusGridStability > 0) au.gridStability = clamp(au.gridStability + prog.bonusGridStability, 0, 100);
-    if (prog.bonusCorpus > 0) au.corpus += prog.bonusCorpus;
-    if (prog.bonusTflopsPerW > 0) au.tflopsPerW = round2(au.tflopsPerW + prog.bonusTflopsPerW);
-    state.actionsLeft -= 1;
-    recordOrder(state, order, dtSec);
-    const extras: string[] = [];
-    if (prog.bonusUsDepDrop > 0) extras.push(`-${prog.bonusUsDepDrop}% US Dep`);
-    if (prog.bonusGridStability > 0) extras.push(`+${prog.bonusGridStability}% Stability`);
-    if (prog.bonusCorpus > 0) extras.push(`+${prog.bonusCorpus} Corpus`);
-    if (prog.bonusTflopsPerW > 0) extras.push(`+${prog.bonusTflopsPerW.toFixed(2)} TF/W`);
-    state.dispatches.unshift({
-      round: state.round,
-      who: 'canberra',
-      title: `Gov AI Funding Approved: ${prog.short} (+A$${awardB.toFixed(1)}B)`,
-      text: `${prog.agency} approved Australia’s pitch (${order.score}% readiness) via ${prog.instrument}.${extras.length ? ` Bonus: ${extras.join(', ')}.` : ''}`,
-    });
-  } else if (order.c === 'coalition_recruit') {
-    if (!au.coalition) {
-      au.coalition = {
-        investorsRecruited: [],
-        nrfMatched: false,
-        datacentresRecruited: [],
-        universitiesRecruited: [],
-        cohortLaunched: false,
-      };
-    }
-    const co = au.coalition;
-    const label = order.partnerName || order.partnerId || order.pillar;
-    if (order.pillar === 'investors') {
-      const id = order.partnerId || 'investor';
-      if (co.investorsRecruited.includes(id)) return { ok: false, error: `${label} is already in the Coalition.` };
-      co.investorsRecruited.push(id);
-      au.budgetB = round2(au.budgetB + 0.25);
-      au.usDependency = clamp(au.usDependency - 2, 0, 100);
-      recordOrder(state, order, dtSec);
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: `Coalition Co-Investor Joined: ${label}`,
-        text: `${label} committed private capital to the Australian University 1B Startup Pool (A$25k compute credit for 10% equity @ A$250k valuation).`,
-      });
-    } else if (order.pillar === 'nrf') {
-      if (co.nrfMatched) return { ok: false, error: 'NRF 1:1 matching is already unlocked.' };
-      if (co.investorsRecruited.length < 2) {
-        return { ok: false, error: 'Recruit at least 2 proven NRF co-investors first so the NRF can match 1:1.' };
-      }
-      co.nrfMatched = true;
-      au.budgetB = round2(au.budgetB + 1.0);
-      au.usDependency = clamp(au.usDependency - 4, 0, 100);
-      recordOrder(state, order, dtSec);
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: 'NRF 1:1 Matching Unlocked for University 1B Cohort',
-        text: 'The National Reconstruction Fund matched the private co-investor pool 1:1, anchoring sovereign compute-for-equity across Australian university startups.',
-      });
-    } else if (order.pillar === 'datacentres') {
-      const id = order.partnerId || 'dc';
-      if (co.datacentresRecruited.includes(id)) return { ok: false, error: `${label} is already in the Coalition.` };
-      co.datacentresRecruited.push(id);
-      au.tflopsPerW = round2(au.tflopsPerW + 0.12);
-      au.usDependency = clamp(au.usDependency - 2, 0, 100);
-      recordOrder(state, order, dtSec);
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: `Australian Data Centre Joined: ${label}`,
-        text: `${label} joined the Coalition of the Willing to supply A$25k onshore compute credit blocks for student 1B model startups (+0.12 TF/W).`,
-      });
-    } else if (order.pillar === 'universities') {
-      const id = order.partnerId || 'uni';
-      if (co.universitiesRecruited.includes(id)) return { ok: false, error: `${label} is already in the Coalition.` };
-      co.universitiesRecruited.push(id);
-      au.corpus += 2;
-      au.consentIntegrity = clamp(au.consentIntegrity + 2, 0, 100);
-      recordOrder(state, order, dtSec);
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: `University Partner Joined: ${label}`,
-        text: `${label} opened the sovereign 1B Language Model Startup track to students with founder-friendly IP terms (+2 corpus, +2% consent integrity).`,
-      });
-    } else if (order.pillar === 'launch_cohort') {
-      if (co.cohortLaunched) return { ok: false, error: 'Inaugural 1B University Startup Cohort already launched.' };
-      if (co.investorsRecruited.length < 2) return { ok: false, error: 'Recruit at least 2 NRF co-investors first.' };
-      if (!co.nrfMatched) return { ok: false, error: 'Unlock 1:1 NRF matching first.' };
-      if (co.datacentresRecruited.length < 2) return { ok: false, error: 'Recruit at least 2 Australian-owned data centres first.' };
-      if (co.universitiesRecruited.length < 3) return { ok: false, error: 'Recruit at least 3 Australian universities first.' };
-      co.cohortLaunched = true;
-      au.efficiencyFrameworkPassed = true;
-      au.sovereignGw = round2(au.sovereignGw + 0.15);
-      au.usDependency = clamp(au.usDependency - 12, 0, 100);
-      au.consentIntegrity = clamp(au.consentIntegrity + 6, 0, 100);
-      au.corpus += 6;
-      recordOrder(state, order, dtSec);
-      state.dispatches.unshift({
-        round: state.round,
-        who: 'canberra',
-        title: 'Launched: Australian University 1B Model Startup Cohort!',
-        text: '100 student AI startups funded at A$250k valuation (A$25k AU data-centre compute credits for 10% equity, 1:1 NRF matched), building 1B models with Nothing Up & Ends of Invention — custom charter, consented corpus, tool calling, harness & safety.',
-      });
-    }
+  let res: StepResult;
+  switch (order.c) {
+    case 'deal':              res = applyDealOrder(state, order, dtSec); break;
+    case 'negotiate':         res = applyNegotiateOrder(state, order, dtSec); break;
+    case 'renegotiate':       res = applyRenegotiateOrder(state, order, dtSec); break;
+    case 'haggle_collapse':   res = applyHaggleCollapseOrder(state, order, dtSec); break;
+    case 'energy':            res = applyEnergyOrder(state, order, dtSec); break;
+    case 'datacentre':        res = applyDataCentreOrder(state, order, dtSec); break;
+    case 'model':             res = applyModelOrder(state, order, dtSec); break;
+    case 'governance':        res = applyGovernanceOrder(state, order, dtSec); break;
+    case 'gov_grant':         res = applyGovGrantOrder(state, order, dtSec); break;
+    case 'coalition_recruit': res = applyCoalitionOrder(state, order, dtSec); break;
   }
-
+  if (!res.ok) return res;
   updateTally(state);
   state.outcome = checkOutcome(state);
-  return { ok: true };
+  return res;
 }
 
 function applyEdithPressureEffect(

@@ -62,17 +62,7 @@ import {
 } from '../sim/nrfInvestors.ts';
 import { scenarioById } from '../sim/scenarios.ts';
 import { applyOrder, createWorld, makePlayRecord, replay, type StepResult } from '../sim/step.ts';
-import {
-  computeHaggleTerms,
-  createHaggleSession,
-  HAGGLE_SCENARIOS,
-  previewHaggleDelta,
-  pullOutsideOption,
-  stepHaggle,
-  type AuAlloc,
-  type HaggleSession,
-  type PartnerAlloc,
-} from '../sim/treatyHaggle.ts';
+import { createHaggleSession, type HaggleSession } from '../sim/treatyHaggle.ts';
 import type {
   CountryId,
   DataCentreId,
@@ -104,20 +94,9 @@ import {
   undoLastOrder,
 } from '../sim/history.ts';
 import { RUNG_BY_ID } from '../sim/deals.ts';
-import {
-  AU_UNIVERSITIES,
-  COALITION_AU_DCS,
-  COALITION_DEAL_TERMS,
-  NRF_COALITION_CONTACT,
-  REACH_COALITION_URL,
-  buildCoalitionDcMailto,
-  buildCoalitionInvestorMailto,
-  buildCoalitionIssueUrl,
-  buildCoalitionUniMailto,
-  buildNrfCoalitionMailto,
-  type CoalitionOutreachDraft,
-  type CoalitionPillarId,
-} from '../sim/coalition.ts';
+import { AU_UNIVERSITIES, COALITION_AU_DCS } from '../sim/coalition.ts';
+import { renderCoalitionModal, type CoalitionModalState } from './modals/coalitionModal.ts';
+import { renderHaggleModal } from './modals/haggleModal.ts';
 import {
   AU_SUBSEA_CABLES,
   REACH_SUBSEA_CABLES_URL,
@@ -204,16 +183,18 @@ let activePolicyModal:
     : boot.campaignFocus === 'super'
       ? 'super_co_invest'
       : null;
-let coalitionTab: CoalitionPillarId = 'investors';
-let activeCoalitionInvestorId: string = NRF_CO_INVESTORS[0].id;
-let activeCoalitionDcId: string = COALITION_AU_DCS[0]?.id || '';
-let activeCoalitionUniId: string = AU_UNIVERSITIES[0].id;
-let coalitionDraft: CoalitionOutreachDraft = {
-  senderName: '',
-  senderRole: '',
-  cohortSize: '100',
+const coalitionUi: CoalitionModalState = {
+  tab: 'investors',
+  investorId: NRF_CO_INVESTORS[0].id,
+  dcId: COALITION_AU_DCS[0]?.id || '',
+  uniId: AU_UNIVERSITIES[0].id,
+  draft: {
+    senderName: '',
+    senderRole: '',
+    cohortSize: '100',
+  },
+  emailsSent: 0,
 };
-let coalitionEmailsSent = 0;
 let haggleSession: HaggleSession | null = null;
 let govFundingSession: GovFundingSession = createGovFundingSession('nrf_crit_tech');
 let activeNrfInvestorId: string = NRF_CO_INVESTORS[0].id;
@@ -524,7 +505,7 @@ function renderTopbar() {
               <span class="metric" title="Recruited NRF Co-Investors">${icon('coin')} Investors <b>${co?.investorsRecruited.length ?? 0}/2</b></span>
               <span class="metric" title="Onboarded Australian-Owned Data Centres">${icon('bolt')} AU DCs <b>${co?.datacentresRecruited.length ?? 0}/2</b></span>
               <span class="metric" title="Partnered Australian Universities">${icon('book')} AU Unis <b>${co?.universitiesRecruited.length ?? 0}/3</b></span>
-              <span class="metric${coalitionEmailsSent > 0 ? ' ok' : ''}" title="Real-world outreach emails drafted while playing">Outreach <b>${coalitionEmailsSent}</b></span>
+              <span class="metric${coalitionUi.emailsSent > 0 ? ' ok' : ''}" title="Real-world outreach emails drafted while playing">Outreach <b>${coalitionUi.emailsSent}</b></span>
             `
             : `
               ${citedMetric('sovereignGw', gwClass, `${icon('bolt')} <b>${au.sovereignGw.toFixed(2)}</b>/1.0 GW`)}
@@ -1344,301 +1325,19 @@ function renderModal() {
   }
 
   if (activePolicyModal === 'coalition') {
-    const co = state.au.coalition || {
-      investorsRecruited: [],
-      nrfMatched: false,
-      datacentresRecruited: [],
-      universitiesRecruited: [],
-      cohortLaunched: false,
-    };
-    const inv = NRF_CO_INVESTORS.find((x) => x.id === activeCoalitionInvestorId) || NRF_CO_INVESTORS[0];
-    const dc = COALITION_AU_DCS.find((x) => x.id === activeCoalitionDcId) || COALITION_AU_DCS[0];
-    const uni = AU_UNIVERSITIES.find((x) => x.id === activeCoalitionUniId) || AU_UNIVERSITIES[0];
-
-    const invReady = co.investorsRecruited.length >= 2;
-    const nrfReady = co.nrfMatched;
-    const dcReady = co.datacentresRecruited.length >= 2;
-    const uniReady = co.universitiesRecruited.length >= 3;
-    const canLaunch = invReady && nrfReady && dcReady && uniReady && !co.cohortLaunched;
-
-    const currentMail =
-      coalitionTab === 'nrf'
-        ? buildNrfCoalitionMailto(coalitionDraft)
-        : coalitionTab === 'investors'
-          ? buildCoalitionInvestorMailto(inv, coalitionDraft)
-          : coalitionTab === 'datacentres'
-            ? buildCoalitionDcMailto(dc, coalitionDraft)
-            : buildCoalitionUniMailto(uni, coalitionDraft);
-
-    const currentTargetLabel =
-      coalitionTab === 'nrf'
-        ? NRF_COALITION_CONTACT.short
-        : coalitionTab === 'investors'
-          ? inv.short
-          : coalitionTab === 'datacentres'
-            ? dc.operator
-            : uni.short;
-
-    const currentContactUrl =
-      coalitionTab === 'nrf'
-        ? NRF_COALITION_CONTACT.contactUrl
-        : coalitionTab === 'investors'
-          ? inv.contactUrl
-          : coalitionTab === 'datacentres'
-            ? dc.contactUrl
-            : uni.contactUrl;
-
-    const pillarTabs: { id: CoalitionPillarId; label: string; ok: boolean }[] = [
-      { id: 'investors', label: `1. NRF Co-Investors (${co.investorsRecruited.length}/2)`, ok: invReady },
-      { id: 'nrf', label: `2. NRF 1:1 Match (${nrfReady ? '✓' : '0/1'})`, ok: nrfReady },
-      { id: 'datacentres', label: `3. AU Data Centres (${co.datacentresRecruited.length}/2)`, ok: dcReady },
-      { id: 'universities', label: `4. AU Universities (${co.universitiesRecruited.length}/3)`, ok: uniReady },
-    ];
-
-    let pillarBody = '';
-    if (coalitionTab === 'investors') {
-      const joined = co.investorsRecruited.includes(inv.id);
-      pillarBody = `
-        <div class="dc-switcher" role="tablist" aria-label="NRF Co-Investors">
-          ${NRF_CO_INVESTORS.map((item) => {
-            const isIn = co.investorsRecruited.includes(item.id);
-            return `<button type="button" class="dc-chip${item.id === inv.id ? ' on' : ''}" data-co-inv="${item.id}">${isIn ? '✓ ' : ''}${esc(item.short)}</button>`;
-          }).join('')}
-        </div>
-        <div class="dc-deal-item">
-          <div class="card-head"><b>${esc(inv.name)}</b><span class="chip">${esc(inv.hq)} · ${inv.nrfCoInvestments.length} past NRF deals</span></div>
-          <div class="meta">${esc(inv.aiThesis)}</div>
-          <div style="margin-top:8px;">
-            <button type="button" class="act-btn" id="btn-co-recruit" ${joined ? 'disabled' : ''}>
-              ${joined ? `✓ ${esc(inv.short)} Recruited to Coalition` : `Recruit ${esc(inv.short)} to Coalition (+A$0.25B pool)`}
-            </button>
-          </div>
-        </div>
-      `;
-    } else if (coalitionTab === 'nrf') {
-      pillarBody = `
-        <div class="dc-deal-item">
-          <div class="card-head"><b>${esc(NRF_COALITION_CONTACT.name)}</b><span class="chip">${COALITION_DEAL_TERMS.nrfMatchRatio} Co-Investment Matching</span></div>
-          <div class="meta">The NRF matches private capital 1:1 alongside proven co-investors. Instead of grants, the pooled vehicle invests A$25k in onshore AU data-centre compute credits for a 10% equity stake (@ A$250k valuation) across each university 1B language model startup.</div>
-          <div style="margin-top:8px;">
-            <button type="button" class="act-btn" id="btn-co-recruit" ${nrfReady || !invReady ? 'disabled' : ''}>
-              ${nrfReady ? '✓ 1:1 NRF Matching Unlocked' : !invReady ? 'Recruit ≥ 2 NRF Co-Investors First' : 'Unlock 1:1 NRF Matching (+A$1.0B pool)'}
-            </button>
-          </div>
-        </div>
-      `;
-    } else if (coalitionTab === 'datacentres') {
-      const joined = co.datacentresRecruited.includes(dc.id);
-      pillarBody = `
-        <div class="dc-switcher" role="tablist" aria-label="Australian-Owned Data Centres">
-          ${COALITION_AU_DCS.map((item) => {
-            const isIn = co.datacentresRecruited.includes(item.id);
-            return `<button type="button" class="dc-chip${item.id === dc.id ? ' on' : ''}" data-co-dc="${item.id}">${isIn ? '✓ ' : ''}${esc(item.operator)}</button>`;
-          }).join('')}
-        </div>
-        <div class="dc-deal-item">
-          <div class="card-head"><b>${esc(dc.operator)} · ${esc(dc.name)}</b><span class="chip">${esc(dc.state)} · ${dc.tflopsPerW.toFixed(2)} TF/W</span></div>
-          <div class="meta">Australian-owned infrastructure keeping 100% of student A$25k compute credits onshore — zero capital leakage to US hyperscalers.</div>
-          <div style="margin-top:8px;">
-            <button type="button" class="act-btn" id="btn-co-recruit" ${joined ? 'disabled' : ''}>
-              ${joined ? `✓ ${esc(dc.operator)} Onboarded for A$25k Credits` : `Onboard ${esc(dc.operator)} for A$25k Credit Blocks (+0.12 TF/W)`}
-            </button>
-          </div>
-        </div>
-      `;
-    } else {
-      const joined = co.universitiesRecruited.includes(uni.id);
-      pillarBody = `
-        <div class="dc-switcher" role="tablist" aria-label="Australian Universities">
-          ${AU_UNIVERSITIES.map((item) => {
-            const isIn = co.universitiesRecruited.includes(item.id);
-            return `<button type="button" class="dc-chip${item.id === uni.id ? ' on' : ''}" data-co-uni="${item.id}">${isIn ? '✓ ' : ''}${esc(item.short)} (${esc(item.state)})</button>`;
-          }).join('')}
-        </div>
-        <div class="dc-deal-item">
-          <div class="card-head"><b>${esc(uni.name)}</b><span class="chip">${esc(uni.state)} · ${esc(uni.hubName)}</span></div>
-          <div class="meta">${esc(uni.strengths)}</div>
-          <div style="margin-top:8px;">
-            <button type="button" class="act-btn" id="btn-co-recruit" ${joined ? 'disabled' : ''}>
-              ${joined ? `✓ ${esc(uni.short)} Signed Student 1B Startup Program` : `Partner with ${esc(uni.short)} (+2 Corpus, +2% Consent)`}
-            </button>
-          </div>
-        </div>
-      `;
-    }
-
-    elModal.className = 'modal-layer show';
-    elModal.innerHTML = `<div class="modal-card dc-registry-modal nrf-investor-modal" role="dialog" aria-modal="true" aria-label="Coalition of the Willing — Sovereign 1B University Startup Campaign">
-      <div class="dcr-head">
-        <div>
-          <div class="eyebrow">COALITION OF THE WILLING · NOTHING UP &amp; ENDS OF INVENTION</div>
-          <h2>Australian 1B University AI Startup Coalition</h2>
-          <div class="meta">A$25,000 AU data-centre compute credits · 10% equity @ A$250,000 valuation · 1:1 NRF match · Custom 1B model, charter, corpus, tool calling, harness &amp; safety.</div>
-        </div>
-        <button type="button" class="np-close" id="btn-close-policy" aria-label="Close">×</button>
-      </div>
-      <div class="roster-strip" role="tablist" aria-label="Coalition pillars">
-        ${pillarTabs
-          .map(
-            (t) =>
-              `<button type="button" class="roster-chip${coalitionTab === t.id ? ' on' : ''}" data-co-tab="${t.id}">${t.ok ? '✓ ' : ''}${esc(t.label)}</button>`,
-          )
-          .join('')}
-      </div>
-      ${pillarBody}
-      <div class="civic-box">
-        <div class="civic-head">
-          <b>Real-World Recruitment — Email ${esc(currentTargetLabel)} While Playing</b>
-          <span class="chip">Outreach drafted: ${coalitionEmailsSent}</span>
-        </div>
-        <div class="meta">Help turn this level into a real Australian coalition: email the NRF, co-investors, Australian data centres, and universities directly to build awareness and recruit founding partners.</div>
-        <div class="startup-form-grid">
-          <label class="sf-field">
-            <span>Your Name</span>
-            <input type="text" id="inp-co-name" class="mp-input sf-inp" placeholder="e.g. Alex Taylor" value="${esc(coalitionDraft.senderName || '')}" />
-          </label>
-          <label class="sf-field">
-            <span>Role / Uni / Org (optional)</span>
-            <input type="text" id="inp-co-role" class="mp-input sf-inp" placeholder="e.g. UNSW Student / Founder" value="${esc(coalitionDraft.senderRole || '')}" />
-          </label>
-          <label class="sf-field">
-            <span>Target Cohort (# Startups)</span>
-            <input type="text" id="inp-co-cohort" class="mp-input sf-inp" placeholder="100" value="${esc(coalitionDraft.cohortSize || '100')}" />
-          </label>
-        </div>
-        <details class="envoy-audit">
-          <summary>Preview Recruitment Email to ${esc(currentTargetLabel)}</summary>
-          <pre class="pitch-preview" id="co-preview-text">${esc(currentMail.subject)}\n\n${esc(currentMail.body)}</pre>
-        </details>
-        <div class="civic-links">
-          <a class="go-btn" id="btn-co-mailto" href="${esc(currentMail.href)}">Email ${esc(currentTargetLabel)} to Join Coalition ↗</a>
-          <button type="button" class="act-btn" id="btn-co-copy">Copy Recruitment Email</button>
-          <a class="civic-link" href="${esc(currentContactUrl)}" target="_blank" rel="noopener noreferrer">Official Portal ↗</a>
-          <a class="civic-link" href="${esc(REACH_COALITION_URL)}" target="_blank" rel="noopener noreferrer">GitHub Registry ↗</a>
-          <a class="civic-link" href="${esc(buildCoalitionIssueUrl(currentTargetLabel))}" target="_blank" rel="noopener noreferrer">Add / Update Partner on GitHub ↗</a>
-        </div>
-      </div>
-      <div class="modal-acts" style="margin-top:8px;">
-        <button type="button" class="go-btn" id="btn-co-launch" ${canLaunch ? '' : 'disabled'}>
-          ${co.cohortLaunched ? '✓ 1B University Startup Cohort Launched!' : canLaunch ? 'Launch 1B University Startup Cohort (Nothing Up + Ends of Invention) →' : 'Recruit All 4 Pillars to Launch 1B Cohort'}
-        </button>
-      </div>
-    </div>`;
-
-    const syncCoMail = () => {
-      const m =
-        coalitionTab === 'nrf'
-          ? buildNrfCoalitionMailto(coalitionDraft)
-          : coalitionTab === 'investors'
-            ? buildCoalitionInvestorMailto(inv, coalitionDraft)
-            : coalitionTab === 'datacentres'
-              ? buildCoalitionDcMailto(dc, coalitionDraft)
-              : buildCoalitionUniMailto(uni, coalitionDraft);
-      const a = document.getElementById('btn-co-mailto') as HTMLAnchorElement | null;
-      if (a) a.href = m.href;
-      const pre = document.getElementById('co-preview-text');
-      if (pre) pre.textContent = `${m.subject}\n\n${m.body}`;
-    };
-
-    (document.getElementById('inp-co-name') as HTMLInputElement | null)?.addEventListener('input', (e) => {
-      coalitionDraft.senderName = (e.target as HTMLInputElement).value;
-      syncCoMail();
-    });
-    (document.getElementById('inp-co-role') as HTMLInputElement | null)?.addEventListener('input', (e) => {
-      coalitionDraft.senderRole = (e.target as HTMLInputElement).value;
-      syncCoMail();
-    });
-    (document.getElementById('inp-co-cohort') as HTMLInputElement | null)?.addEventListener('input', (e) => {
-      coalitionDraft.cohortSize = (e.target as HTMLInputElement).value;
-      syncCoMail();
-    });
-
-    elModal.querySelectorAll<HTMLButtonElement>('[data-co-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (btn.dataset.coTab) {
-          coalitionTab = btn.dataset.coTab as CoalitionPillarId;
-          renderModal();
-        }
-      });
-    });
-    elModal.querySelectorAll<HTMLButtonElement>('[data-co-inv]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (btn.dataset.coInv) {
-          activeCoalitionInvestorId = btn.dataset.coInv;
-          renderModal();
-        }
-      });
-    });
-    elModal.querySelectorAll<HTMLButtonElement>('[data-co-dc]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (btn.dataset.coDc) {
-          activeCoalitionDcId = btn.dataset.coDc;
-          renderModal();
-        }
-      });
-    });
-    elModal.querySelectorAll<HTMLButtonElement>('[data-co-uni]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (btn.dataset.coUni) {
-          activeCoalitionUniId = btn.dataset.coUni;
-          renderModal();
-        }
-      });
-    });
-
-    document.getElementById('btn-co-recruit')?.addEventListener('click', () => {
-      const order =
-        coalitionTab === 'nrf'
-          ? { c: 'coalition_recruit' as const, pillar: 'nrf' as const, partnerId: 'nrf', partnerName: NRF_COALITION_CONTACT.short }
-          : coalitionTab === 'investors'
-            ? { c: 'coalition_recruit' as const, pillar: 'investors' as const, partnerId: inv.id, partnerName: inv.short }
-            : coalitionTab === 'datacentres'
-              ? { c: 'coalition_recruit' as const, pillar: 'datacentres' as const, partnerId: dc.id, partnerName: dc.operator }
-              : { c: 'coalition_recruit' as const, pillar: 'universities' as const, partnerId: uni.id, partnerName: uni.short };
-      const res = applyOrder(state, order);
-      if (!res.ok) {
-        showToast(res.error || 'Could not recruit partner.');
-      } else {
-        showToast(`${order.partnerName} joined the Coalition of the Willing!`);
-        postHost({ type: 'save', state });
-        render();
-      }
-    });
-
-    document.getElementById('btn-co-mailto')?.addEventListener('click', () => {
-      coalitionEmailsSent += 1;
-      showToast(`Opened recruitment email draft to ${currentTargetLabel} — thank you for building the real-world coalition!`);
-      renderTopbar();
-    });
-    document.getElementById('btn-co-copy')?.addEventListener('click', () => {
-      coalitionEmailsSent += 1;
-      const m =
-        coalitionTab === 'nrf'
-          ? buildNrfCoalitionMailto(coalitionDraft)
-          : coalitionTab === 'investors'
-            ? buildCoalitionInvestorMailto(inv, coalitionDraft)
-            : coalitionTab === 'datacentres'
-              ? buildCoalitionDcMailto(dc, coalitionDraft)
-              : buildCoalitionUniMailto(uni, coalitionDraft);
-      copyPolicyText(`Subject: ${m.subject}\n\n${m.body}`, `Recruitment email for ${currentTargetLabel} copied to clipboard!`);
-      renderTopbar();
-    });
-
-    document.getElementById('btn-co-launch')?.addEventListener('click', () => {
-      const res = applyOrder(state, { c: 'coalition_recruit', pillar: 'launch_cohort', partnerName: '1B Cohort' });
-      if (!res.ok) {
-        showToast(res.error || 'Complete all 4 Coalition pillars first.');
-      } else {
+    renderCoalitionModal({
+      elModal,
+      state,
+      ui: coalitionUi,
+      closeModal: () => {
         activePolicyModal = null;
-        showToast('Australian 1B University Startup Cohort launched with Nothing Up & Ends of Invention!');
-        postHost({ type: 'save', state });
-        render();
-      }
-    });
-
-    document.getElementById('btn-close-policy')?.addEventListener('click', () => {
-      activePolicyModal = null;
-      renderModal();
+      },
+      copyPolicyText,
+      showToast,
+      postHost,
+      render,
+      renderModal,
+      renderTopbar,
     });
     return;
   }
@@ -2502,313 +2201,23 @@ function renderModal() {
   }
 
   if (activePolicyModal === 'haggle_treaty' && haggleSession) {
-    const sess = haggleSession;
-    const spec = TREATY_BY_ID[sess.treatyId];
-    const sc = HAGGLE_SCENARIOS[sess.treatyId];
-    const terms = computeHaggleTerms(state.au, sess);
-    const proj = previewHaggleDelta(sess, state.au);
-    const dealReady = !sess.blownUp && sess.compromise >= 80;
-    const canSign = dealReady && terms.canAfford && state.actionsLeft > 0;
-    const img = getArt(sc.portraitKey);
-    const finalUsDrop = spec.usDependencyDrop + terms.bonusUsDepDrop;
-    const finalBudgetGain = Math.max(0, Math.round((spec.budgetGain + terms.budgetGainDelta) * 100) / 100);
-    const patCls = sess.patience >= 50 ? 'pat-ok' : sess.patience >= 25 ? 'pat-warn' : 'pat-bad';
-    const shortLeader = sc.name.split(' ')[1] || sc.name;
-
-    const partnerRows = sc.theyWant
-      .map((p) => {
-        const v = sess.partnerAllocs[p.id] || 0;
-        const pts = v * v;
-        const valCls = v < 0 ? 'neg' : v > 0 ? (p.danger === 'high' ? 'pos-danger' : 'pos') : '';
-        const valTxt = v > 0 ? `+${v}` : String(v);
-        const tag =
-          p.danger === 'high'
-            ? `<span class="qv-danger">⚠ Risk</span>`
-            : p.danger === 'safe'
-              ? `<span class="qv-safe">Flex</span>`
-              : '';
-        const giveFx: string[] = [`+${p.partnerWeight}% Comp`];
-        if (p.concedeMinerals) giveFx.push(`-${p.concedeMinerals}M Minerals`);
-        if (p.concedeBudget) giveFx.push(`-A$${p.concedeBudget}B Budget`);
-        if (p.concedeDiplomacy) giveFx.push(`-${p.concedeDiplomacy} Dip`);
-        if (p.concedeUsDepSpike) giveFx.push(`+${p.concedeUsDepSpike}% US Dep`);
-        if (p.concedeConsentDrop) giveFx.push(`-${p.concedeConsentDrop}% Consent`);
-
-        const pushFx: string[] = [`-${Math.round(p.pushbackAnger * 0.65)} Pat`];
-        if (p.pushbackUsDepDrop) pushFx.push(`-${p.pushbackUsDepDrop}% US Dep`);
-        if (p.pushbackConsentGain) pushFx.push(`+${p.pushbackConsentGain}% Consent`);
-
-        const popPos = p.rank <= 2 ? ' below' : '';
-        return `<div class="qv-row" tabindex="0">
-          <div class="qv-label"><span class="qv-rank">#${p.rank}</span><span>${esc(p.short)}</span>${tag}</div>
-          <div class="qv-stepper">
-            <button type="button" class="qv-btn" data-qv-p="${esc(p.id)}" data-qv-d="-1" ${sess.blownUp || v <= -3 ? 'disabled' : ''} aria-label="Push back on ${esc(p.label)}">−</button>
-            <span class="qv-val ${valCls}">${valTxt}</span>
-            <button type="button" class="qv-btn" data-qv-p="${esc(p.id)}" data-qv-d="1" ${sess.blownUp || v >= 3 ? 'disabled' : ''} aria-label="Concede on ${esc(p.label)}">+</button>
-            <span class="qv-pts">${pts}pt</span>
-          </div>
-          <div class="qv-pop${popPos}" role="tooltip">
-            <div class="qv-pop-head"><span>#${p.rank} · ${esc(p.label)}</span>${tag}</div>
-            <div class="qv-pop-body">${esc(p.dangerNote)}</div>
-            <div class="qv-pop-fx">
-              <span class="${p.danger === 'high' ? 'fx-risk' : 'fx-give'}"><b>+ Give (per lvl):</b> ${esc(giveFx.join(' · '))}</span>
-              <span class="fx-push"><b>− Push Back (per lvl):</b> ${esc(pushFx.join(' · '))}</span>
-            </div>
-          </div>
-        </div>`;
-      })
-      .join('');
-
-    const auRows = sc.auWants
-      .map((a) => {
-        const v = sess.auAllocs[a.id] || 0;
-        const pts = v * v;
-        const boosted = sc.outsideOptions.some((o) => sess.usedOutsideOptions.includes(o.id) && o.boostsAuAskId === a.id);
-        const gainFx: string[] = [];
-        if (a.rewardUsDepDrop) gainFx.push(`-${a.rewardUsDepDrop}% US Dep`);
-        if (a.rewardBudgetGain) gainFx.push(`+A$${a.rewardBudgetGain}B Budget`);
-        if (a.rewardConsentGain) gainFx.push(`+${a.rewardConsentGain}% Consent`);
-        if (a.rewardTflopsGain) gainFx.push(`+${a.rewardTflopsGain} TF/W`);
-        if (a.rewardCorpusGain) gainFx.push(`+${a.rewardCorpusGain} Corpus`);
-        const effResist = boosted ? Math.ceil(a.partnerResistance * 0.5) : a.partnerResistance;
-        const popPos = a.rank <= 2 ? ' below right' : ' right';
-        return `<div class="qv-row" tabindex="0">
-          <div class="qv-label"><span class="qv-rank">#${a.rank}</span><span>${esc(a.short)}</span>${boosted ? '<span class="qv-safe">Lev ✓</span>' : ''}</div>
-          <div class="qv-stepper">
-            <button type="button" class="qv-btn" data-qv-a="${esc(a.id)}" data-qv-d="-1" ${sess.blownUp || v <= 0 ? 'disabled' : ''} aria-label="Decrease ask for ${esc(a.label)}">−</button>
-            <span class="qv-val${v > 0 ? ' ask' : ''}">${v > 0 ? `+${v}` : '0'}</span>
-            <button type="button" class="qv-btn" data-qv-a="${esc(a.id)}" data-qv-d="1" ${sess.blownUp || v >= 3 ? 'disabled' : ''} aria-label="Increase ask for ${esc(a.label)}">+</button>
-            <span class="qv-pts">${pts}pt</span>
-          </div>
-          <div class="qv-pop${popPos}" role="tooltip">
-            <div class="qv-pop-head"><span>#${a.rank} · ${esc(a.label)}</span>${boosted ? '<span class="qv-safe">Leverage Active</span>' : ''}</div>
-            <div class="qv-pop-body">${esc(a.note)}</div>
-            <div class="qv-pop-fx">
-              <span class="fx-gain"><b>AU Gain (per lvl):</b> ${esc(gainFx.join(' · '))}</span>
-              <span class="fx-give"><b>${esc(shortLeader)} Resistance:</b> -${effResist}% Comp · -${a.askAnger} Pat${boosted ? ' (halved!)' : ''}</span>
-            </div>
-          </div>
-        </div>`;
-      })
-      .join('');
-
-    const batnaHtml = sc.outsideOptions
-      .map((o, idx) => {
-        const used = sess.usedOutsideOptions.includes(o.id);
-        const risky = o.patienceHit <= -30;
-        const wouldBlowUp = !used && !sess.blownUp && sess.patience + o.patienceHit <= 0;
-        const boostedAsk = sc.auWants.find((a) => a.id === o.boostsAuAskId);
-        const rightCls = idx === sc.outsideOptions.length - 1 && sc.outsideOptions.length > 1 ? ' right' : '';
-        return `<span class="batna-wrap">
-          <button type="button" class="batna-btn${risky ? ' risky' : ''}" data-batna="${esc(o.id)}" ${sess.blownUp || used ? 'disabled' : ''}>
-            ${used ? '✓ ' : ''}${esc(o.short)} (+${o.compromiseBoost}% Lev · ${o.patienceHit} Pat)
-          </button>
-          <div class="qv-pop${rightCls}" role="tooltip">
-            <div class="qv-pop-head">
-              <span>${esc(o.label)}</span>
-              ${used ? '<span class="qv-safe">Played ✓</span>' : risky ? '<span class="qv-danger">⚠ High Risk</span>' : '<span class="qv-safe">BATNA</span>'}
-            </div>
-            <div class="qv-pop-body">${esc(o.auQuote)}</div>
-            <div class="qv-pop-fx">
-              <span class="fx-gain"><b>Upside:</b> +${o.compromiseBoost}% Compromise${boostedAsk ? ` · Halves resistance on ${esc(boostedAsk.short)}` : ''}</span>
-              <span class="${wouldBlowUp || risky ? 'fx-risk' : 'fx-give'}"><b>Risk:</b> ${o.patienceHit} ${esc(shortLeader)} Patience${wouldBlowUp ? ' — ⚠ WILL BLOW UP TALKS NOW (Status Quo Prevails!)' : ' (0% = talks collapse)'}</span>
-            </div>
-          </div>
-        </span>`;
-      })
-      .join('');
-
-    elModal.className = 'modal-layer show';
-    elModal.innerHTML = `<div class="modal-card envoy-modal diplomacy-modal haggle-modal tone-${sess.blownUp ? 'bad' : dealReady ? 'ok' : sc.borderTone}">
-      <div class="envoy-portrait-col">
-        ${img ? `<img class="envoy-img" src="${img}" alt="${esc(sc.name)}" />` : `<div class="envoy-placeholder">${icon('pillar', 38)}</div>`}
-        <div class="envoy-plate">
-          <b>${esc(sc.name)}</b>
-          <span>${esc(sc.role)}</span>
-        </div>
-      </div>
-      <div class="envoy-body">
-        <div class="dip-header-row">
-          <div class="eyebrow">${esc(sc.eyebrow)}</div>
-          <span class="counter-lever-badge${dealReady ? ' ready' : ''}">${icon(dealReady ? 'shield' : 'bolt', 11)} ${esc(shortLeader)}: ${esc(sess.activeCounterLever)}</span>
-        </div>
-        <h2>${esc(spec.name)}</h2>
-        <div class="haggle-meters">
-          <div class="haggle-meter-wrap">
-            <div class="haggle-meter-head">
-              <b>Compromise · ${sess.compromise}% ${dealReady ? '· DEAL READY ✓' : '(Need 80%)'}</b>
-              ${!sess.blownUp && !terms.overBudget ? `<span class="haggle-proj ${proj.compDelta >= 0 ? 'pos' : 'neg'}">Next bid: ${proj.nextCompromise}% (${proj.compDelta >= 0 ? '+' : ''}${proj.compDelta}%)</span>` : ''}
-            </div>
-            <div class="haggle-track" role="progressbar" aria-valuenow="${sess.compromise}" aria-valuemin="0" aria-valuemax="100">
-              ${!sess.blownUp && proj.nextCompromise > sess.compromise ? `<div class="haggle-ghost" style="width:${proj.nextCompromise}%"></div>` : ''}
-              <div class="haggle-fill${dealReady ? ' ready' : ''}" style="width:${sess.compromise}%"></div>
-              <div class="haggle-thresh" title="80% Compromise Threshold"></div>
-            </div>
-          </div>
-          <div class="haggle-meter-wrap">
-            <div class="haggle-meter-head">
-              <b>${esc(shortLeader)} Patience · ${sess.patience}% ${sess.blownUp ? '· BLOWN UP!' : sess.patience <= 30 ? '· VOLATILE!' : ''}</b>
-              ${!sess.blownUp && !terms.overBudget ? `<span class="haggle-proj ${proj.patDelta >= 0 ? 'pos' : 'neg'}">Next bid: ${proj.nextPatience}% (${proj.patDelta >= 0 ? '+' : ''}${proj.patDelta})</span>` : ''}
-            </div>
-            <div class="haggle-track" role="progressbar" aria-valuenow="${sess.patience}" aria-valuemin="0" aria-valuemax="100">
-              <div class="haggle-fill ${patCls}" style="width:${sess.patience}%"></div>
-            </div>
-          </div>
-        </div>
-        <blockquote class="envoy-quote">${esc(sess.lastQuote)}</blockquote>
-        <div class="neg-panel${sess.blownUp ? ' sanctioned' : ''}">
-          <div class="neg-head">
-            <b>${icon('scale', 12)} Quadratic Preference Table (Round ${sess.round + 1}) · Cost = n² (1 / 4 / 9 pts)</b>
-            <span class="stat-pill ${terms.overBudget ? 'bad' : 'ok'}">Budget: ${terms.pointsUsed} / ${terms.pointsMax} pts</span>
-          </div>
-          <div class="qv-grid">
-            <div class="qv-col">
-              <div class="qv-col-head"><span>What ${esc(shortLeader)} Wants (1→5)</span><span>− Push · + Give</span></div>
-              ${partnerRows}
-            </div>
-            <div class="qv-col">
-              <div class="qv-col-head"><span>What Australia Wants (1→5)</span><span>Ask +1..+3</span></div>
-              ${auRows}
-            </div>
-          </div>
-          <div class="batna-row">
-            <span class="neg-lbl">Outside Options</span>
-            ${batnaHtml}
-          </div>
-          ${
-            terms.dangerWarnings.length > 0
-              ? `<div class="haggle-warn-box">${icon('shield', 11)} ${esc(terms.dangerWarnings[0])}</div>`
-              : ''
-          }
-          <div class="neg-preview">
-            <div class="neg-deltas">
-              <span class="stat-pill warn">Cost: A$${terms.totalBudget.toFixed(1)}B · ${terms.totalMinerals}M · ${terms.totalDiplomacy} Dip</span>
-              <span>→</span>
-              <span class="stat-pill ${finalUsDrop >= 0 ? 'ok' : 'bad'}">Net: ${finalUsDrop >= 0 ? `-${finalUsDrop}%` : `+${Math.abs(finalUsDrop)}%`} US Dep${finalBudgetGain > 0 ? ` · +A$${finalBudgetGain.toFixed(1)}B` : ''}${terms.consentDelta !== 0 ? ` · ${terms.consentDelta > 0 ? '+' : ''}${terms.consentDelta}% Consent` : ''}${terms.tflopsDelta > 0 ? ` · +${terms.tflopsDelta.toFixed(2)} TF/W` : ''}${spec.grantsLinks.length ? ` · +${spec.grantsLinks.join('/')}` : ''}</span>
-            </div>
-          </div>
-          ${terms.affordError ? `<div class="neg-err">${esc(terms.affordError)}</div>` : ''}
-        </div>
-        ${
-          sess.history.length > 0
-            ? `<div class="haggle-log">
-                ${sess.history
-                  .map(
-                    (h) =>
-                      `<div class="haggle-log-item"><b>R${h.round}:</b> ${esc(h.auMove)} → <b>${esc(shortLeader)}</b>: <i>${esc(h.counterLever)}</i> <span class="${h.compDelta >= 0 ? 'pos' : 'neg'}">(${h.compDelta >= 0 ? '+' : ''}${h.compDelta}% Comp</span>, <span class="${h.patDelta >= 0 ? 'pos' : 'neg'}">${h.patDelta >= 0 ? '+' : ''}${h.patDelta} Pat)</span></div>`,
-                  )
-                  .join('')}
-              </div>`
-            : ''
-        }
-        <div class="btn-row envoy-actions">
-          ${
-            sess.blownUp
-              ? `<button type="button" class="act-btn" id="btn-haggle-collapse">Accept Collapse — Status Quo Prevails (1 Act, -1 Dip)</button>`
-              : `<button type="button" class="${dealReady ? 'act-btn' : 'go-btn'}" id="btn-haggle-step" ${terms.overBudget ? 'disabled' : ''}>Table Bid (${proj.compDelta >= 0 ? '+' : ''}${proj.compDelta}% Comp) →</button>
-                 <button type="button" class="go-btn" id="btn-haggle-sign" ${canSign ? '' : 'disabled'} title="${esc(dealReady ? terms.affordError || 'Sign the haggled treaty' : 'Reach 80% compromise first by tabling bids or using an outside option')}">
-                   ${dealReady ? 'Shake Hands & Sign Treaty ✓' : `Sign Treaty (Need ${Math.max(0, 80 - sess.compromise)}% more)`}
-                 </button>
-                 <button type="button" class="act-btn" id="btn-haggle-walk">Walk Away</button>`
-          }
-        </div>
-      </div>
-    </div>`;
-
-    elModal.querySelectorAll<HTMLButtonElement>('[data-qv-p]').forEach((b) =>
-      b.addEventListener('click', () => {
-        if (!haggleSession || haggleSession.blownUp) return;
-        const id = b.dataset.qvP!;
-        const d = Number(b.dataset.qvD || 0);
-        const cur = haggleSession.partnerAllocs[id] || 0;
-        const next = Math.max(-3, Math.min(3, cur + d)) as PartnerAlloc;
-        haggleSession = {
-          ...haggleSession,
-          partnerAllocs: { ...haggleSession.partnerAllocs, [id]: next },
-        };
-        renderModal();
-      }),
-    );
-    elModal.querySelectorAll<HTMLButtonElement>('[data-qv-a]').forEach((b) =>
-      b.addEventListener('click', () => {
-        if (!haggleSession || haggleSession.blownUp) return;
-        const id = b.dataset.qvA!;
-        const d = Number(b.dataset.qvD || 0);
-        const cur = haggleSession.auAllocs[id] || 0;
-        const next = Math.max(0, Math.min(3, cur + d)) as AuAlloc;
-        haggleSession = {
-          ...haggleSession,
-          auAllocs: { ...haggleSession.auAllocs, [id]: next },
-        };
-        renderModal();
-      }),
-    );
-    elModal.querySelectorAll<HTMLButtonElement>('[data-batna]').forEach((b) =>
-      b.addEventListener('click', () => {
-        if (!haggleSession || haggleSession.blownUp) return;
-        const optId = b.dataset.batna!;
-        haggleSession = pullOutsideOption(haggleSession, optId);
-        renderModal();
-      }),
-    );
-    document.getElementById('btn-haggle-step')?.addEventListener('click', () => {
-      if (!haggleSession || haggleSession.blownUp) return;
-      haggleSession = stepHaggle(haggleSession, state.au);
-      if (haggleSession.blownUp) sfx.play('collapse');
-      else if (haggleSession.patience <= 30) sfx.play('patience_low');
-      else sfx.play('haggle_tick');
-      renderModal();
-    });
-    document.getElementById('btn-haggle-sign')?.addEventListener('click', () => {
-      if (!haggleSession || haggleSession.blownUp) return;
-      const t = computeHaggleTerms(state.au, haggleSession);
-      const res = applyOrder(state, {
-        c: 'renegotiate',
-        treaty: haggleSession.treatyId,
-        mineralsDelta: t.mineralsDelta,
-        budgetDelta: t.budgetDelta,
-        budgetGainDelta: t.budgetGainDelta,
-        diplomacyDelta: t.diplomacyDelta,
-        bonusUsDepDrop: t.bonusUsDepDrop,
-        consentDelta: t.consentDelta,
-        corpusDelta: t.corpusDelta,
-        tflopsDelta: t.tflopsDelta,
-      });
-      if (res.ok) {
-        const signedShort = TREATY_BY_ID[haggleSession.treatyId].short;
-        haggleSession = null;
+    renderHaggleModal({
+      elModal,
+      state,
+      getSession: () => haggleSession,
+      setSession: (next) => {
+        haggleSession = next;
+      },
+      getArt,
+      playSfx: (kind) => sfx.play(kind),
+      closeModal: () => {
         activePolicyModal = null;
-        sfx.play('treaty');
-        postHost({ type: 'save', state });
-        spawnYieldFloat(`Signed: ${signedShort}`);
-        showToast(`Deal struck! ${signedShort} renegotiated onto sovereign terms.`);
-        render();
-      } else {
-        showToast(res.error || 'Could not sign treaty.');
-      }
-    });
-    document.getElementById('btn-haggle-collapse')?.addEventListener('click', () => {
-      if (!haggleSession) return;
-      const res = applyOrder(state, {
-        c: 'haggle_collapse',
-        treaty: haggleSession.treatyId,
-        reason: `${sc.name} walked out after patience hit 0%.`,
-      });
-      haggleSession = null;
-      activePolicyModal = null;
-      sfx.play('collapse');
-      if (res.ok) {
-        postHost({ type: 'save', state });
-        showToast(`Talks collapsed with ${sc.name} — status quo prevails.`);
-        render();
-      } else {
-        renderModal();
-      }
-    });
-    document.getElementById('btn-haggle-walk')?.addEventListener('click', () => {
-      haggleSession = null;
-      activePolicyModal = null;
-      renderModal();
+      },
+      postHost,
+      spawnYieldFloat,
+      showToast,
+      render,
+      renderModal,
     });
     return;
   }
