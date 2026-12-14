@@ -5,100 +5,32 @@
  * fallbacks, the music is made in code, and the town shouts and the Colossus taunts in recorded voices (lines.ts).
  * The giant wears the skin chosen with the gem jar (skins.ts). The rules are in sim.ts.
  */
-import type { GameAudio, Song, Voice } from '../engine/audio.ts';
+import type { GameAudio, Voice } from '../engine/audio.ts';
 import { Camera } from '../engine/camera.ts';
-import { Particles, bar, clockText, gear, lump, outlined, roundRect, stone } from '../engine/kit.ts';
+import { Particles, bar, clockText, lump, outlined, roundRect, stone } from '../engine/kit.ts';
 import { Squash, breathe, strike } from '../engine/tween.ts';
 import { ComicWords, type Prio } from './words.ts';
-import { PAINTED, drawFit, drawWide, part, puppetReady, setPainted } from './puppets.ts';
+import { drawFit, part, puppetReady, setPainted } from './puppets.ts';
 import {
   ARENA_L, ARENA_R, BOSS_H, GIANT_H, GROUND, VIEW_H, VIEW_W, newGame,
-  type Boss, type Building, type Foe, type Game, type GameEvent, type Thing,
+  type Building, type Foe, type Game, type GameEvent, type Thing,
 } from './sim.ts';
 import { SKINS, type Skin } from './skins.ts';
-import { MOVES, POWERS, PULLS, RUNS, SPEED_PAR, SWIPE_BACK, SWIPE_REACH, SWIPE_WINDUP, UPGRADES, type Piece } from './sim.ts';
-import { DRAGON, fireSpan, isLow, type Dragon } from './dragon.ts';
-import type { ColossusId, ShoutId } from './lines.ts';
+import { MOVES, POWERS, PULLS, RUNS, SPEED_PAR, UPGRADES, type Piece } from './sim.ts';
+import type { ShoutId } from './lines.ts';
 import type { Hat } from './days.ts';
 import { DAYS } from './days.ts';
 import { gameImage } from '../engine/assets.ts';
+import { SOUNDS, createRockAudio } from './sound.ts';
+import { drawBoss as drawBossSprite, drawDragon as drawDragonSprite, drawQuestionMark } from './drawBosses.ts';
+
+export { SOUNDS };
 
 const img = gameImage;
 const ready = (im: HTMLImageElement | null | undefined): im is HTMLImageElement => !!im && im.complete && im.naturalWidth > 0;
 let plates: { town: HTMLImageElement | null; boss: HTMLImageElement | null; title: HTMLImageElement | null } | null = null;
 /** The painted plates, fetched once for every view (the play and the title share them). */
 export function art() { return (plates ??= { town: img('/art/rockgiant/town.webp'), boss: img('/art/rockgiant/boss.webp'), title: img('/art/rockgiant/title.webp') }); }
-
-/** Effects this game fetches from the shared library. */
-export const SOUNDS = [
-  'hit_wood-1', 'hit_wood-2', 'hit_wood-3', 'explosion-1', 'cannon_small-1', 'cannon_small-2', 'cannon_large-1', 'cannon_large-2', 'cannon_large-3',
-  'musket-1', 'musket-2', 'musket-3', 'steel-1', 'steel-2', 'steel-3', 'groan-1', 'mast-1', 'coins-1', 'coins-2', 'fire-1',
-  'drum-1', 'creak-1', 'creak-2', 'creak-3', 'bell-1', 'splash-1', 'splash-2', 'splash-3', 'chop-1', 'hammer-1', 'hammer-2',
-];
-
-/**
- * Music made in code (28 November, second pass): one song for each moment, each with drums, a bass line, a tune and a
- * second voice, and a big drum (the drum-1 sample) on the beat, played on the music channel in step with the song.
- * Steps are sixteenth notes; each song is four bars.
- */
-interface Tune { song: Song; beat: string; vol: number }
-const TOWN_SONG: Tune = {
-  // a stomping Tudor march: a fife tune over a drum and a bass that walks
-  song: {
-    bpm: 112,
-    tracks: [
-      { kind: 'drums', vol: 0.42, steps: 'k . h . s . h . k k h . s . h h' },
-      { kind: 'melody', wave: 'triangle', vol: 0.2, steps: 'D2 . . . D2 . A1 . D2 . . . A1 . . . F2 . . . F2 . C2 . F2 . . . C2 . . . F2 . . . C2 . . . D2 . . . A1 . . . C2 . . . A1 . . . D2 . . . D2 . . .' },
-      { kind: 'melody', wave: 'square', vol: 0.045, steps: 'D5 - . E5 F5 - E5 . D5 - . C5 D5 - - . A4 - . C5 D5 - E5 . F5 - E5 . D5 - - . F5 - . G5 A5 - G5 . F5 - . E5 D5 - - . C5 - . D5 E5 - C5 . A4 - . C5 D5 - - -' },
-      { kind: 'melody', wave: 'triangle', vol: 0.06, steps: 'F4 - - - - - - - A4 - - - - - - - C4 - - - - - - - E4 - - - - - - - A4 - - - - - - - G4 - - - - - - - E4 - - - - - - - F4 - - - - - - -' },
-    ],
-  },
-  beat: 'D . . . . . . . d . . . . . . . D . . . . . . . d . . . D . d .',
-  vol: 0.3,
-};
-const COLOSSUS_SONG: Tune = {
-  // clockwork: a ticking hat, a grinding bass, the old riff, and a high bell that counts the time
-  song: {
-    bpm: 138,
-    tracks: [
-      { kind: 'drums', vol: 0.5, steps: 'k . k h s . k h k . k h s h s s' },
-      { kind: 'drums', vol: 0.25, steps: 'h h h h h h h h h h h h h h h h' },
-      { kind: 'melody', wave: 'sawtooth', vol: 0.07, steps: 'A1 . A1 A1 . A1 . A1 A1 . A1 A1 . A1 C2 . F1 . F1 F1 . F1 . F1 E1 . E1 E1 . E1 G1 .' },
-      { kind: 'melody', wave: 'sawtooth', vol: 0.06, steps: 'A2 . A2 . C3 . A2 . D#3 . D3 . C3 . G2 . A2 . A2 . C3 . A2 . F3 . E3 . D#3 . D3 .' },
-      { kind: 'melody', wave: 'square', vol: 0.025, steps: 'A5 . . . . . . . E5 . . . . . . . A5 . . . . . . . G#5 . . . . . . .' },
-    ],
-  },
-  beat: 'D . . . D . . . D . . . D . d d',
-  vol: 0.32,
-};
-const CASTLE_SONG: Tune = {
-  // up the hill: a slower, braver tune in E minor, horns over a marching bass
-  song: {
-    bpm: 100,
-    tracks: [
-      { kind: 'drums', vol: 0.4, steps: 'k . . h s . . h k . k h s . h .' },
-      { kind: 'melody', wave: 'triangle', vol: 0.2, steps: 'E2 . . . B1 . . . E2 . . . B1 . . . C2 . . . G1 . . . C2 . . . G1 . . . A1 . . . E2 . . . B1 . . . D2 . . . E2 . . . B1 . . . E2 . . . E2 . . .' },
-      { kind: 'melody', wave: 'sawtooth', vol: 0.035, steps: 'E4 - - G4 B4 - - - A4 - G4 - F#4 - - - G4 - - A4 B4 - - - C5 - B4 - A4 - - - A4 - - B4 C5 - - - B4 - A4 - G4 - - - F#4 - - G4 A4 - - - G4 - F#4 - E4 - - -' },
-      { kind: 'melody', wave: 'triangle', vol: 0.06, steps: 'B3 - - - - - - - B3 - - - - - - - G3 - - - - - - - G3 - - - - - - - E3 - - - - - - - F#3 - - - - - - - G3 - - - - - - - B3 - - - - - - -' },
-    ],
-  },
-  beat: 'D . . . . . . . D . . . . . d .',
-  vol: 0.3,
-};
-const DRAGON_SONG: Tune = {
-  // the dragon: a galloping bass, fast drums, a wild tune and a high shriek
-  song: {
-    bpm: 150,
-    tracks: [
-      { kind: 'drums', vol: 0.5, steps: 'k h k h s h k h k h k k s h s s' },
-      { kind: 'melody', wave: 'sawtooth', vol: 0.07, steps: 'E1 . E1 E1 E1 . E1 E1 G1 . G1 G1 A1 . A1 A1 C2 . C2 C2 B1 . B1 B1 E1 . E1 E1 D#1 . D#1 D#1' },
-      { kind: 'melody', wave: 'square', vol: 0.04, steps: 'E4 . G4 . B4 . E5 - D#5 . B4 . G4 . A4 . C5 . E5 . A5 - G5 . E5 . C5 . B4 - - .' },
-      { kind: 'melody', wave: 'triangle', vol: 0.05, steps: 'E5 - - - - - - - G5 - - - - - - - A5 - - - - - - - B5 - - - D#5 - - -' },
-    ],
-  },
-  beat: 'D . . D . . D . D . . D . . d d',
-  vol: 0.32,
-};
 
 export interface RockView {
   onEvent(e: GameEvent, g: Game): void;
@@ -139,33 +71,7 @@ export function makeView(audio: GameAudio | null, voice: Voice | null = null): R
   let skin: Skin = SKINS[0];
   let keyStrip = true;
   const plate = art();
-  // the town's voices: a shout now and then, never two on top of each other
-  const said = new Map<string, number>();
-  let quietUntil = 0;
-  // the children's own recordings of some lines (title.ts records them): played in place of the Kokoro voice
-  let clips: ReadonlyMap<string, AudioBuffer> = new Map();
   let drawings: ReadonlyMap<string, CanvasImageSource & { width: number; height: number }> = new Map();
-  function shout(id: ShoutId, every = 3) {
-    if (!voice || clock < quietUntil || clock - (said.get(id) ?? -99) < every) return;
-    said.set(id, clock); quietUntil = clock + 1.2;
-    const clip = clips.get(id);
-    if (clip && audio) {
-      audio.playBuffer(clip, { dest: audio.voiceBus ?? undefined, gain: 1.15 });
-      audio.duck(clip.duration + 0.2);
-      quietUntil = clock + Math.max(1.2, clip.duration + 0.3);
-      return;
-    }
-    voice.say(id, { skippable: true });
-  }
-  /** The Colossus speaks slowed right down, for a big iron voice, over everything else (a child's recording too). */
-  function boom(id: ColossusId, every = 0) {
-    if (!audio || clock - (said.get(id) ?? -99) < every) return;
-    said.set(id, clock); quietUntil = clock + 2.5;
-    const clip = clips.get(id);
-    if (clip) { audio.playBuffer(clip, { rate: 0.8, gain: 1.4 }); quietUntil = clock + Math.max(2.5, clip.duration / 0.8 + 0.3); }
-    else if (audio.has('v:' + id)) audio.play('v:' + id, { rate: 0.8, gain: 1.4 });
-    else voice?.say(id, { force: true });
-  }
   /** What the townsfolk shout when they are knocked flying: they know his name (name.ts). */
   const KNOCKED: ShoutId[] = ['run1', 'run2', 'run3', 'rumble1', 'rumble3', 'rumble1'];
   const parts = new Particles(GROUND + 10);
@@ -178,142 +84,14 @@ export function makeView(audio: GameAudio | null, voice: Voice | null = null): R
   let lastClock = -1;
   let g!: Game;
   let clock = 0;
+  /** When the clock last swung open (wall time), for the NOW! flash. */
+  let openAt = -9;
   /** Stage 1's time and alarms, carried for the speed run's clock and the Never seen badge in stage 2. */
   let timeBase = 0, alarmsBefore = 0;
-  let song: Song | null = null;
   /** The houses drawn as the child's drawing this frame. */
   const drawnHouses = new Set<number>();
-
-  // ---- sound ---------------------------------------------------------------------------------------------------
-  const take = (keys: string[], o: { gain?: number; rate?: number } = {}) => {
-    const ready = keys.filter((k) => audio?.has(k));
-    return ready.length > 0 && Boolean(audio?.playAny(ready, o));
-  };
-  /** A heavy hit made of layers: [samples, gain, rate, delay in ms]. Delays are decoration (wall time), never rules. */
-  function layer(parts: [string[], number, number, number][]) {
-    for (const [keys, gain, rate, ms] of parts) {
-      if (ms <= 0) take(keys, { gain, rate });
-      else setTimeout(() => take(keys, { gain, rate }), ms);
-    }
-  }
-  /** The low thump under a big fall: a falling sine and a dark rumble of noise. */
-  function thump(a: GameAudio, f = 48, dur = 0.8, vol = 0.6) { a.tone(f, dur, 'sine', vol, 0.5); a.noise(dur, vol * 0.7, 260); }
-  const WOOD = ['hit_wood-1', 'hit_wood-2', 'hit_wood-3'], CREAK = ['creak-1', 'creak-2', 'creak-3'], STEEL = ['steel-1', 'steel-2', 'steel-3'];
-  const SPLASH = ['splash-1', 'splash-2', 'splash-3'], BIG_GUN = ['cannon_large-1', 'cannon_large-2', 'cannon_large-3'];
-  function sound(e: GameEvent) {
-    const a = audio;
-    if (!a) return;
-    const rate = 0.85 + Math.random() * 0.3;
-    switch (e.type) {
-      case 'punch': if (!take(WOOD, { gain: 0.8, rate: 0.7 })) a.noise(0.12, 0.35, 900); a.tone(90, 0.18, 'square', 0.2, 0.5); break;
-      case 'whoosh': case 'swing': a.noise(0.15, 0.12, 2500); break;
-      case 'crack': if (!take(WOOD, { gain: 0.5, rate })) a.noise(0.18, 0.3, 1500); if (Math.random() < 0.4) take(CREAK, { gain: 0.35, rate: 1.2 }); break;
-      case 'collapse':
-        // a house comes down: timber, a creak and a groan, a boom, and a low thump under it all
-        if (!take(['mast-1', 'groan-1'], { gain: 0.8 })) a.noise(0.9, 0.6, 500);
-        layer([[WOOD, 0.9, 0.6, 0], [['explosion-1'], 0.45, 0.55, 0], [CREAK, 0.6, 0.8, 70], [WOOD, 0.6, 0.5, 160], [['groan-1'], 0.45, 0.75, 220]]);
-        thump(a, 50, 0.9, 0.55);
-        break;
-      case 'gateDown':
-        // the gate: bigger still
-        layer([[BIG_GUN, 0.9, 0.6, 0], [['explosion-1'], 0.9, 0.42, 30], [['groan-1'], 0.8, 0.55, 120], [CREAK, 0.8, 0.6, 200], [['hammer-1', 'hammer-2'], 0.7, 0.5, 320], [WOOD, 0.8, 0.45, 420]]);
-        thump(a, 34, 1.4, 0.75);
-        break;
-      case 'knock': a.tone(520, 0.2, 'triangle', 0.18, 1.8); break;
-      case 'stomp': case 'bossLand': a.tone(45, 0.5, 'sine', 0.6, 0.6); a.noise(0.4, 0.4, 300); break;
-      case 'pound': take(['drum-1'], { gain: 0.9, rate: 0.7 }); thump(a, 40, 0.7, 0.6); break;
-      case 'jump': a.tone(120, 0.15, 'sine', 0.2, 1.5); break;
-      case 'grab': a.tone(200, 0.1, 'square', 0.12, 0.8); break;
-      case 'throw': a.noise(0.25, 0.2, 1800); break;
-      case 'thud': a.tone(70, 0.15, 'sine', 0.3, 0.6); break;
-      case 'break': if (!take(['hit_wood-1', 'hit_wood-3'], { gain: 0.9, rate: 1.2 })) a.noise(0.35, 0.4, 2200); break;
-      case 'hayBurst': take(['chop-1'], { gain: 0.6, rate: 0.8 }); a.noise(0.5, 0.35, 3000); break;
-      case 'bang': if (!take(['musket-1', 'musket-2', 'musket-3'], { gain: 0.45, rate })) a.noise(0.12, 0.25, 4000); break;
-      case 'boom': if (!take(e.big === 2 ? ['cannon_large-1'] : ['cannon_small-1', 'cannon_small-2'], { gain: 0.5, rate })) { a.tone(60, 0.35, 'sine', 0.35, 0.5); a.noise(0.3, 0.3, 600); } break;
-      case 'blast': if (!take(['explosion-1'], { gain: 0.45, rate: 1.2 })) a.noise(0.45, 0.45, 700); break;
-      case 'ping': a.tone(1500, 0.08, 'square', 0.08, 0.6); break;
-      case 'poke': a.tone(900, 0.06, 'square', 0.08); break;
-      case 'hurt': a.tone(160, 0.25, 'sawtooth', 0.15, 0.5); break;
-      case 'gem': if (!take(['coins-1'], { gain: 0.35, rate: 1.5 })) a.tone(880, 0.12, 'triangle', 0.25); a.tone(1320, 0.18, 'triangle', 0.22, 0, 0.07); break;
-      case 'hide': a.tone(600, 0.4, 'sine', 0.2, 0.3); break;
-      case 'unhide': a.tone(200, 0.3, 'sine', 0.2, 3); break;
-      case 'noHide': a.tone(150, 0.12, 'square', 0.1); break;
-      case 'bossHit': case 'clang': if (!take(STEEL, { gain: 0.6, rate: 0.7 })) { a.tone(320, 0.3, 'square', 0.18, 0.7); a.tone(640, 0.2, 'triangle', 0.12, 0.9); } if ((e.big || 0) >= 12) thump(a, 60, 0.4, 0.35); break;
-      case 'shieldClang': case 'armour': if (!take(STEEL, { gain: 0.55, rate: e.type === 'armour' ? 0.85 : 1.15 })) a.tone(700, 0.15, 'square', 0.12, 0.8); a.tone(1900, 0.12, 'triangle', 0.06, 0.9); break;
-      case 'plateOff': layer([[STEEL, 0.8, 0.55, 0], [['hammer-1', 'hammer-2'], 0.6, 0.8, 40]]); a.tone(260, 0.4, 'square', 0.1, 0.4); break;
-      case 'scatter': take(STEEL, { gain: 0.6, rate: 0.9 }); layer([[STEEL, 0.4, 1.2, 90]]); break;
-      case 'ram': layer([[['hammer-1', 'hammer-2'], 0.9, 0.6, 0], [WOOD, 0.8, 0.5, 30]]); thump(a, 55, 0.5, 0.45); break;
-      case 'bellWarn': take(['bell-1'], { gain: 0.25, rate: 1.4 }); break;
-      case 'alarm': for (let i = 0; i < 5; i++) layer([[['bell-1'], 0.55, 1, i * 420]]); break;
-      case 'bellFall': layer([[['bell-1'], 0.7, 0.7, 250], [['bell-1'], 0.4, 0.5, 700]]); break;
-      case 'splash': if (!take(SPLASH, { gain: 0.5, rate })) a.noise(0.4, 0.3, 1500); break;
-      case 'bridgeDown': layer([[SPLASH, 0.8, 0.8, 0], [WOOD, 0.7, 0.5, 0], [SPLASH, 0.6, 1, 180], [['groan-1'], 0.4, 0.8, 120]]); thump(a, 45, 0.7, 0.5); break;
-      case 'fountainDown': layer([[SPLASH, 0.8, 1.1, 0], [['coins-1', 'coins-2'], 0.5, 1, 150]]); break;
-      case 'sails': take(CREAK, { gain: 0.5, rate: 1.1 + Math.min(0.4, (e.big || 0) / 20) }); a.noise(0.4, 0.15, 1200); break;
-      case 'fling': a.noise(0.3, 0.2, 2000); break;
-      case 'catapult': layer([[CREAK, 0.6, 0.9, 0], [WOOD, 0.6, 0.7, 120]]); break;
-      case 'turn': layer([[CREAK, 0.7, 0.6, 0], [CREAK, 0.5, 0.8, 200]]); break;
-      case 'pull': layer([[STEEL, 0.5, 0.55, 0], [CREAK, 0.7, 0.55, 60]]); thump(a, 50, 0.4, 0.3); break;
-      case 'teach': a.jingle([[660, 0.07], [880, 0.12]], 'triangle', 0.12); break;
-      case 'shopMove': a.tone(700, 0.06, 'triangle', 0.15); break;
-      case 'bought': a.jingle([[523, 0.08], [659, 0.08], [784, 0.08], [1047, 0.25]], 'triangle', 0.25); take(['coins-1', 'coins-2'], { gain: 0.5 }); break;
-      case 'bossIntro': a.tone(70, 1.4, 'sawtooth', 0.25, 0.7); take(['drum-1'], { gain: 0.9, rate: 0.6 }); break;
-      case 'swipe': a.noise(0.3, 0.3, 1200); break;
-      case 'stun': for (let i = 0; i < 3; i++) a.tone(1200 + i * 300, 0.1, 'triangle', 0.15, 0, i * 0.09); break;
-      case 'angry': a.tone(90, 0.9, 'sawtooth', 0.3, 1.6); break;
-      case 'pop': if (!take(['explosion-1', 'fire-1'], { gain: 0.5, rate })) a.noise(0.3, 0.4, 900); break;
-      case 'bossDown':
-        // the Colossus falls apart: steel on steel, two booms, a groan, a cracked bell, the deepest thump
-        a.tone(200, 1.6, 'sawtooth', 0.3, 0.15); a.noise(1.5, 0.5, 400);
-        layer([[['explosion-1'], 0.9, 0.6, 0], [STEEL, 0.8, 0.5, 80], [STEEL, 0.7, 0.7, 260], [['explosion-1'], 0.8, 0.45, 420], [['groan-1'], 0.8, 0.5, 300], [['bell-1'], 0.5, 0.45, 600], [BIG_GUN, 0.7, 0.5, 900]]);
-        thump(a, 30, 1.8, 0.8);
-        break;
-      case 'dragonDown': layer([[['explosion-1'], 0.8, 0.6, 0], [['groan-1'], 0.7, 0.6, 200], [BIG_GUN, 0.6, 0.5, 500]]); thump(a, 32, 1.6, 0.7); break;
-      case 'win': stopMusic(); a.jingle([[523, 0.16], [659, 0.16], [784, 0.16], [1047, 0.4]]); break;
-      case 'lose': stopMusic(); a.jingle([[392, 0.22], [330, 0.22], [262, 0.5]]); break;
-      case 'rockfall': a.noise(0.5, 0.15, 400); break;
-    }
-  }
-
-  // ---- music: the song for the moment, and the big drum on its beat --------------------------------------------
-  let tune: Tune | null = null;
-  let beatAt = 0, beatStep = 0, lastBeatFrame = 0;
-  let drumBuf: AudioBuffer | null = null;
-  function stopMusic() { audio?.music.stop(); song = null; tune = null; }
-  /** The drum-1 sample as a buffer, to start at exact times (play() starts at once; its source keeps the buffer). */
-  function drum(): AudioBuffer | null {
-    if (drumBuf || !audio?.has('drum-1')) return drumBuf;
-    const src = audio.play('drum-1', { gain: 0 });
-    if (src) { try { src.stop(); } catch { /* already stopped */ } drumBuf = src.buffer; }
-    return drumBuf;
-  }
-  function keepMusic() {
-    if (!audio || !audio.ctx) return;
-    const c = audio.ctx;
-    const want = g.phase === 'town' ? (g.level === 'castle' ? CASTLE_SONG : TOWN_SONG) : g.phase === 'boss' ? (g.dragon ? DRAGON_SONG : COLOSSUS_SONG) : null;
-    // back from a hidden tab or a pause: start the song again so the drum and the tune share one beat
-    const resync = tune && c.currentTime - lastBeatFrame > 0.5;
-    lastBeatFrame = c.currentTime;
-    if (want && (want !== tune || resync)) {
-      audio.music.stop();
-      tune = want; song = want.song;
-      audio.music.play(want.song, want.vol);
-      // the engine's music starts its first step 0.1 s from now: the drum keeps the same grid
-      beatAt = c.currentTime + 0.1; beatStep = 0;
-    }
-    if (!want) { if (tune) stopMusic(); return; }
-    const buf = drum();
-    const stepDur = 60 / want.song.bpm / 4, steps = want.beat.split(' ');
-    while (beatAt + beatStep * stepDur < c.currentTime + 0.15) {
-      const t = beatAt + beatStep * stepDur, hit = steps[beatStep % steps.length];
-      beatStep++;
-      if (!buf || hit === '.' || t < c.currentTime - 0.02 || !audio.musicBus) continue;
-      const src = c.createBufferSource(), gn = c.createGain();
-      src.buffer = buf; src.playbackRate.value = hit === 'D' ? 0.8 : 1;
-      gn.gain.value = hit === 'D' ? 0.5 : 0.3;
-      src.connect(gn).connect(audio.musicBus); src.start(t);
-    }
-  }
+  const sfx = createRockAudio(audio, voice, () => clock);
+  const { shout, boom, sound } = sfx;
 
   // ---- effects from events -------------------------------------------------------------------------------------
   const BIG_WORDS = ['CRASH!', 'KABOOM!', 'SMASH!', 'CRUNCH!', 'BOOM!'];
@@ -502,7 +280,7 @@ export function makeView(audio: GameAudio | null, voice: Voice | null = null): R
     const dt = real * cam.timeScale;
     parts.update(dt);
     words.update(dt, g.phase === 'lost' ? null : faceOf(g));
-    if (hud) keepMusic();
+    if (hud) sfx.keepMusic(g);
     // the shield wall sees him coming (a voice now and then; the lines are the town reacting, never an order to him)
     if (hud && voice && g.phase === 'town' && !g.giant.invisible && g.foes.some((f) => f.shield && f.state === 'march' && Math.abs(f.x - g.giant.x) < 560)) shout('shields', 14);
     // the town sees him coming down the street, and says who it is
@@ -528,8 +306,8 @@ export function makeView(audio: GameAudio | null, voice: Voice | null = null): R
     for (const m of g.gems) drawGem(ctx, m.x, m.y, m.t);
     for (const t of g.things) if (t.state !== 'held') drawThing(ctx, t);
     for (const w of g.waves) drawWave(ctx, w.x, w.t);
-    if (g.boss) drawBoss(ctx, g.boss);
-    if (g.dragon) drawDragon(ctx, g.dragon);
+    if (g.boss) drawBossSprite(ctx, g.boss, { g, clock, openAt, parts });
+    if (g.dragon) drawDragonSprite(ctx, g.dragon, { g, clock, openAt, parts });
     for (const f of g.foes) drawFoe(ctx, f);
     drawGiant(ctx);
     for (const s of g.shots) drawShot(ctx, s.kind, s.x, s.y, s.vx);
@@ -1108,7 +886,7 @@ export function makeView(audio: GameAudio | null, voice: Voice | null = null): R
       ctx.fillStyle = '#8a6a40'; ctx.beginPath(); ctx.arc(-6, -14, 5, 0, Math.PI * 2); ctx.fill();
       drawPerson(ctx, -40, 0, '#2f5a8a', 'none', f.t, false, 0);
       ctx.restore();
-      if (g.giant.invisible) question(ctx, f.x - 10 * f.face, f.y - 90, f.t);
+      if (g.giant.invisible) drawQuestionMark(ctx, f.x - 10 * f.face, f.y - 90, f.t);
       return;
     }
     ctx.save(); ctx.translate(f.x, f.y);
@@ -1124,14 +902,10 @@ export function makeView(audio: GameAudio | null, voice: Voice | null = null): R
       ctx.strokeStyle = '#4a4e58'; ctx.lineWidth = 3; ctx.stroke();
       ctx.fillStyle = '#b83a32'; ctx.fillRect(16, -62, 6, 34); ctx.fillRect(11, -50, 16, 6);
       ctx.restore();
-      if (turning) { ctx.scale(f.face, 1); question(ctx, 0, -92, f.t); }
+      if (turning) { ctx.scale(f.face, 1); drawQuestionMark(ctx, 0, -92, f.t); }
     }
     ctx.restore();
-    if (g.giant.invisible && f.state === 'march') question(ctx, f.x, f.y - 90, f.t);
-  }
-  function question(ctx: CanvasRenderingContext2D, x: number, y: number, t: number) {
-    ctx.fillStyle = '#ffffff'; ctx.font = '800 28px system-ui, sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('?', x, y + Math.sin(t * 4) * 4);
+    if (g.giant.invisible && f.state === 'march') drawQuestionMark(ctx, f.x, f.y - 90, f.t);
   }
   function drawPerson(ctx: CanvasRenderingContext2D, x: number, y: number, coat: string, held: string, t: number, scared: boolean, poke: number) {
     ctx.save(); ctx.translate(x, y);
@@ -1292,371 +1066,6 @@ export function makeView(audio: GameAudio | null, voice: Voice | null = null): R
     }
   }
 
-  /** Where the Colossus's six armour plates sit (in its own drawing frame): shoulders, hips and thighs. */
-  const PLATES: [number, number, number, number][] = [[-96, -258, 56, 40], [40, -258, 56, 40], [-92, -150, 50, 40], [42, -150, 50, 40], [-64, -106, 48, 44], [16, -106, 48, 44]];
-  /**
-   * The armour plates: riveted, lit from above, with fire glowing in the seams round them. A plate knocked off leaves a
-   * hole where its works show: a turning gear and the furnace's glow.
-   */
-  /** Where the six plates sit on the painted Colossus: its shoulders, its back, its belly below the clock, its thighs. */
-  const PAINTED_PLATES: [number, number, number, number][] = [[-100, -292, 50, 38], [28, -292, 50, 38], [-104, -206, 44, 36], [-34, -142, 48, 36], [-64, -96, 44, 34], [18, -96, 44, 34]];
-  function drawPlates(ctx: CanvasRenderingContext2D, b: Boss, iron: string, ironL: string, brass: string, paintedPlate: CanvasImageSource | null = null) {
-    const heat = 0.5 + 0.5 * Math.sin(clock * (b.angry ? 12 : 5));
-    (paintedPlate ? PAINTED_PLATES : PLATES).forEach(([px, py, pw, ph], i) => {
-      const on = i < b.plates;
-      if (!on) {
-        ctx.fillStyle = '#1a1210'; roundRect(ctx, px + 4, py + 4, pw - 8, ph - 8, 8); ctx.fill();
-        ctx.fillStyle = `rgba(255,120,40,${0.35 + 0.35 * heat})`; ctx.shadowColor = '#ff7a2a'; ctx.shadowBlur = 16;
-        roundRect(ctx, px + 10, py + 10, pw - 20, ph - 20, 6); ctx.fill(); ctx.shadowBlur = 0;
-        gear(ctx, px + pw / 2, py + ph / 2, Math.min(pw, ph) * 0.3, 7, clock * (i % 2 ? 4 : -4), brass);
-        return;
-      }
-      // the seam's glow first, then the plate over it
-      ctx.strokeStyle = `rgba(255,${b.angry ? 80 : 140},40,${0.35 + 0.4 * heat})`; ctx.shadowColor = '#ff7a2a'; ctx.shadowBlur = 12; ctx.lineWidth = 4;
-      roundRect(ctx, px - 1, py - 1, pw + 2, ph + 2, 10); ctx.stroke(); ctx.shadowBlur = 0;
-      if (paintedPlate) {
-        // the painted plate, turned on its side so its rounded end faces out (a pauldron on each shoulder)
-        ctx.save(); ctx.translate(px + pw / 2, py + ph / 2); ctx.rotate(px + pw / 2 < -10 ? -Math.PI / 2 : Math.PI / 2);
-        ctx.drawImage(paintedPlate, -ph / 2 - 2, -pw / 2 - 2, ph + 4, pw + 4);
-        ctx.restore();
-        return;
-      }
-      const gr = ctx.createLinearGradient(px, py, px, py + ph);
-      gr.addColorStop(0, ironL); gr.addColorStop(0.5, iron); gr.addColorStop(1, '#2a2c32');
-      ctx.fillStyle = gr; roundRect(ctx, px, py, pw, ph, 9); ctx.fill();
-      ctx.strokeStyle = '#1d1f24'; ctx.lineWidth = 2.5; ctx.stroke();
-      ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.fillRect(px + 6, py + 4, pw - 12, 4);
-      ctx.fillStyle = brass;
-      for (const [rx, ry] of [[px + 7, py + 7], [px + pw - 7, py + 7], [px + 7, py + ph - 7], [px + pw - 7, py + ph - 7]]) { ctx.beginPath(); ctx.arc(rx, ry, 3, 0, Math.PI * 2); ctx.fill(); }
-    });
-  }
-
-  /** Where the clock face is in the Colossus's own frame: on the code chest, or on the painted one. */
-  const CODE_CLOCK = { x: -22, y: -177, r: 30 };
-  /** The painted Colossus's layout in its own frame (facing right, feet at 0): chest, helmet, legs, the swipe arm. */
-  const PC = { body: { x: -92, y: -290, w: 160 }, head: { x: -38, y: -362, w: 100 }, leg: { w: 92 }, shoulder: { x: 46, y: -246 }, arm: { w: 152, h: 28 } };
-  function paintedClock() {
-    const bw = PC.body.w, bh = bw * (512 / 373);
-    return { x: PC.body.x + PAINTED.clock.x * bw, y: PC.body.y + PAINTED.clock.y * bh, r: PAINTED.clock.r * bw };
-  }
-  /** When the clock last swung open (wall time), for the NOW! flash. */
-  let openAt = -9;
-
-  /**
-   * Fair warnings on the ground, drawn under everything (28 November, third pass): while a swipe winds up, a red band
-   * as long as its reach fills from its feet outward, so stepping off the band is the dodge; while it crouches for a
-   * leap and all through the leap, the landing ring (as wide as the stomp that hurts) tightens and brightens.
-   */
-  function drawBossWarnings(ctx: CanvasRenderingContext2D, b: Boss) {
-    const fast = b.frantic ? 1.7 : b.angry ? 1.4 : 1;
-    if (b.action === 'swipe' && !b.struck) {
-      const k = Math.min(1, b.t / (SWIPE_WINDUP / fast));
-      const x0 = b.x - b.face * SWIPE_BACK, x1 = b.x + b.face * SWIPE_REACH, lo = Math.min(x0, x1), w = Math.abs(x1 - x0);
-      const flash = k > 0.75 && Math.floor(clock * 16) % 2 === 0;
-      ctx.save();
-      ctx.fillStyle = 'rgba(255,60,30,.22)'; roundRect(ctx, lo, GROUND - 10, w, 24, 12); ctx.fill();
-      // the fill grows from its feet to the end of its reach as the arm comes up
-      const fw = w * k;
-      ctx.fillStyle = flash ? 'rgba(255,240,200,.75)' : `rgba(255,70,30,${0.35 + 0.3 * k})`;
-      roundRect(ctx, b.face > 0 ? lo : lo + w - fw, GROUND - 10, fw, 24, 12); ctx.fill();
-      // the edge of the reach: step past this and it misses
-      const edge = x1;
-      ctx.strokeStyle = flash ? '#ffffff' : '#ff3a2a'; ctx.lineWidth = 5; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(edge, GROUND - 40); ctx.lineTo(edge, GROUND + 14); ctx.stroke();
-      // the arm's path, a dashed arc from over its head down to the end of its reach
-      ctx.setLineDash([14, 12]); ctx.lineWidth = 4; ctx.strokeStyle = `rgba(255,90,50,${0.3 + 0.5 * k})`;
-      ctx.beginPath(); ctx.moveTo(b.x + b.face * 60, b.y - BOSS_H - 20); ctx.quadraticCurveTo(b.x + b.face * (SWIPE_REACH + 40), b.y - BOSS_H, edge, GROUND - 30); ctx.stroke();
-      ctx.restore();
-    }
-    if (b.action === 'crouch' || b.action === 'leap') {
-      const k = b.action === 'crouch' ? 0.3 * Math.min(1, b.t / (0.55 / fast)) : 0.3 + 0.7 * Math.min(1, b.t / 1.07);
-      const pulse = 0.5 + 0.5 * Math.sin(clock * 16);
-      ctx.save();
-      // the ring is the stomp's reach (130 each side); the inner rings tighten as it comes down
-      ctx.fillStyle = `rgba(255,50,30,${0.12 + 0.25 * k})`;
-      ctx.beginPath(); ctx.ellipse(b.leapX, GROUND + 6, 130, 22, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = `rgba(255,50,30,${0.6 + 0.4 * pulse})`; ctx.lineWidth = 6; ctx.stroke();
-      ctx.lineWidth = 4; ctx.strokeStyle = `rgba(255,230,200,${0.4 + 0.5 * k})`;
-      for (const r of [1 - k * 0.6, 0.45 * (1 - k * 0.5)]) { ctx.beginPath(); ctx.ellipse(b.leapX, GROUND + 6, 130 * r, 22 * r, 0, 0, Math.PI * 2); ctx.stroke(); }
-      // an arrow bobbing over the spot
-      // (over his head when he is standing on the spot, so the giant never hides it)
-      const ay = (Math.abs(g.giant.x - b.leapX) < 170 ? g.giant.y - GIANT_H - 60 : GROUND - 70) - Math.abs(Math.sin(clock * 6)) * 18;
-      ctx.fillStyle = '#ff3a2a'; ctx.strokeStyle = '#2a1010'; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.moveTo(b.leapX - 22, ay - 26); ctx.lineTo(b.leapX + 22, ay - 26); ctx.lineTo(b.leapX + 22, ay - 6); ctx.lineTo(b.leapX + 38, ay - 6);
-      ctx.lineTo(b.leapX, ay + 30); ctx.lineTo(b.leapX - 38, ay - 6); ctx.lineTo(b.leapX - 22, ay - 6); ctx.closePath(); ctx.stroke(); ctx.fill();
-      ctx.restore();
-    }
-  }
-
-  /** The clock face swung open: a bright, pulsing bullseye; just after it opens, rings burst out from it (NOW!). */
-  function drawOpenClock(ctx: CanvasRenderingContext2D, b: Boss, c: { x: number; y: number; r: number }) {
-    const since = clock - openAt;
-    if (b.open > 0) {
-      const pulse = 0.5 + 0.5 * Math.sin(clock * 12);
-      ctx.fillStyle = '#fff4c0'; ctx.shadowColor = '#ffef6a'; ctx.shadowBlur = 30 + pulse * 20;
-      ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
-      // the bullseye's rings
-      ctx.strokeStyle = '#d63a2a'; ctx.lineWidth = Math.max(3, c.r * 0.14);
-      for (const f of [0.75, 0.42]) { ctx.beginPath(); ctx.arc(c.x, c.y, c.r * f, 0, Math.PI * 2); ctx.stroke(); }
-      ctx.fillStyle = '#d63a2a'; ctx.beginPath(); ctx.arc(c.x, c.y, c.r * 0.16, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#2a1a10'; ctx.lineWidth = 3; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(c.x + Math.cos(clock * 6) * c.r * 0.7, c.y + Math.sin(clock * 6) * c.r * 0.7); ctx.stroke();
-      ctx.strokeStyle = `rgba(255,60,40,${0.5 + pulse * 0.5})`; ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.arc(c.x, c.y, c.r + 10 + pulse * 8, 0, Math.PI * 2); ctx.stroke();
-      // a bar round it that empties as the clock closes again
-      const left = Math.min(1, b.open / (b.frantic ? 2.6 : 2.2));
-      ctx.strokeStyle = '#ffef6a'; ctx.lineWidth = 6;
-      ctx.beginPath(); ctx.arc(c.x, c.y, c.r + 26, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * left); ctx.stroke();
-    }
-    if (since >= 0 && since < 0.8) {
-      const t = since / 0.8;
-      ctx.save();
-      ctx.globalAlpha = 1 - t;
-      ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.beginPath(); ctx.arc(c.x, c.y, c.r * (1 + t), 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#ffef6a'; ctx.lineWidth = 12 * (1 - t) + 2;
-      for (const d of [0, 0.18]) { const r = c.r + 220 * Math.max(0, t - d); ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, Math.PI * 2); ctx.stroke(); }
-      ctx.restore();
-    }
-  }
-
-  function drawBoss(ctx: CanvasRenderingContext2D, b: Boss) {
-    drawBossWarnings(ctx, b);
-    ctx.save();
-    ctx.translate(b.x, b.y);
-    let tilt = 0, sink = 0;
-    if (b.action === 'fall') { tilt = Math.min(1.3, b.t * 0.6) * -b.face; sink = Math.min(60, b.t * 30); }
-    if (b.action === 'crouch') sink = 24;
-    ctx.translate(0, sink);
-    ctx.rotate(tilt);
-    ctx.scale(b.face, 1);
-    const fast = b.frantic ? 1.7 : b.angry ? 1.4 : 1;
-    const hurt = b.hurtT > 0;
-    const iron = hurt ? '#c9cdd6' : '#4c515c', ironL = hurt ? '#ffffff' : '#6f7684', brass = '#c3943a';
-    const lg = b.action === 'walk' ? Math.sin(b.t * 8) * 16 : 0;
-    const swipe = b.action === 'swipe';
-    const sp = swipe ? Math.min(1, b.t / (SWIPE_WINDUP / fast)) : 0;
-    const raised = swipe && !b.struck;
-    const stunned = b.action === 'stun';
-    // the swipe arm's angle: up and back as it winds up, down and through once it has struck
-    let armA = 0.5;
-    if (b.action === 'aim') armA = -0.55;
-    if (raised) armA = -1.9 * sp;
-    else if (swipe) armA = 0.15;
-    const windGlow = (c: CanvasRenderingContext2D, len: number) => {
-      // the wind-up: the arm glows hotter and wider the longer it is held up, and flickers white just before it falls
-      if (!raised) return;
-      const late = sp > 0.75 && Math.floor(clock * 16) % 2 === 0;
-      c.save();
-      c.strokeStyle = late ? 'rgba(255,250,230,.95)' : `rgba(255,${Math.round(150 - 90 * sp)},30,${0.45 + 0.45 * sp})`;
-      c.shadowColor = late ? '#ffffff' : '#ff4a1a'; c.shadowBlur = 14 + 36 * sp;
-      c.lineCap = 'round'; c.lineWidth = 26 + 22 * sp;
-      c.beginPath(); c.moveTo(0, 0); c.lineTo(len, 0); c.stroke();
-      c.restore();
-      c.shadowColor = late ? '#ffffff' : '#ff4a1a'; c.shadowBlur = 10 + 30 * sp;
-    };
-    let clockAt = CODE_CLOCK;
-    if (puppetReady('colossus')) {
-      // ---- the painted Colossus (puppets.ts), moved like the code one ----
-      const tint = hurt ? 'white' : null;
-      const leg = part('colossus', 'leg', tint)!, legBack = part('colossus', 'leg', hurt ? 'white' : 'dark')!;
-      for (const [lx, off, src] of [[-40, lg, legBack], [40, -lg, leg]] as [number, number, CanvasImageSource][]) {
-        const w = PC.leg.w, h = w * (441 / 371);
-        ctx.drawImage(src, lx - w / 2 + off * 0.6, -h + 4, w, h);
-      }
-      const body = part('colossus', 'body', tint)!;
-      drawWide(ctx, body, PC.body.x, PC.body.y, PC.body.w);
-      clockAt = paintedClock();
-      // the furnace glow in its seams when it is angry
-      if (b.angry) { ctx.fillStyle = `rgba(255,90,40,${0.15 + 0.1 * Math.sin(clock * 12)})`; ctx.beginPath(); ctx.arc(clockAt.x, clockAt.y, clockAt.r + 14, 0, Math.PI * 2); ctx.fill(); }
-      drawPlates(ctx, b, iron, ironL, brass, part('colossus', 'plate', tint));
-      drawOpenClock(ctx, b, clockAt);
-      const head = part('colossus', 'head', tint)!;
-      const hh = drawWide(ctx, head, PC.head.x, PC.head.y, PC.head.w);
-      // its eye, a red glow in the helmet's slit (it slides forward as it aims), or dizzy crosses
-      const ex0 = PC.head.x + PAINTED.slit.x0 * PC.head.w, ex1 = PC.head.x + PAINTED.slit.x1 * PC.head.w, ey = PC.head.y + PAINTED.slit.y * hh;
-      if (stunned) { ctx.fillStyle = '#ffe18a'; ctx.font = '700 16px system-ui'; ctx.textAlign = 'center'; ctx.fillText('x  x', (ex0 + ex1) / 2, ey + 6); }
-      else {
-        ctx.fillStyle = b.angry ? '#ff2a1a' : '#ff5a2a'; ctx.shadowColor = '#ff3a2a'; ctx.shadowBlur = 14;
-        const ew = (ex1 - ex0) * 0.5, ex = b.action === 'aim' ? ex1 - ew : ex0 + (ex1 - ex0 - ew) / 2;
-        ctx.fillRect(ex, ey - 3, ew, 6); ctx.shadowBlur = 0;
-      }
-      ctx.save();
-      ctx.translate(PC.shoulder.x, PC.shoulder.y); ctx.rotate(armA);
-      windGlow(ctx, PC.arm.w - 20);
-      ctx.drawImage(part('colossus', 'arm', tint)!, -16, -PC.arm.h / 2, PC.arm.w, PC.arm.h);
-      ctx.shadowBlur = 0;
-      if (b.action === 'aim') { ctx.fillStyle = `rgba(255,150,60,${0.5 + 0.5 * Math.sin(clock * 20)})`; ctx.beginPath(); ctx.arc(PC.arm.w - 18, 0, 12, 0, Math.PI * 2); ctx.fill(); }
-      ctx.restore();
-    } else {
-      // ---- the code-drawn Colossus (the fallback while the paintings load) ----
-      for (const [lx, off, col] of [[-40, lg, '#3d414a'], [40, -lg, iron]] as [number, number, string][]) {
-        ctx.fillStyle = col; roundRect(ctx, lx - 22 + off * 0.5, -110, 44, 70, 10); ctx.fill();
-        ctx.fillStyle = brass; ctx.beginPath(); ctx.arc(lx + off * 0.5, -40, 16, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = col; roundRect(ctx, lx - 18 + off, -40, 36, 40, 8); ctx.fill();
-        ctx.fillStyle = '#2a2c32'; roundRect(ctx, lx - 30 + off, -10, 60, 12, 5); ctx.fill();
-      }
-      ctx.fillStyle = '#3a3d44'; ctx.fillRect(-70, -300, 26, 80);
-      ctx.fillStyle = brass; ctx.fillRect(-74, -304, 34, 8);
-      const tg = ctx.createLinearGradient(-90, -250, 90, -110);
-      tg.addColorStop(0, ironL); tg.addColorStop(1, iron);
-      ctx.fillStyle = tg; roundRect(ctx, -88, -250, 176, 140, 34); ctx.fill();
-      ctx.strokeStyle = '#25272c'; ctx.lineWidth = 4; ctx.stroke();
-      ctx.fillStyle = brass;
-      for (let i = 0; i < 6; i++) { ctx.beginPath(); ctx.arc(-70 + i * 28, -238, 4, 0, Math.PI * 2); ctx.fill(); ctx.beginPath(); ctx.arc(-70 + i * 28, -122, 4, 0, Math.PI * 2); ctx.fill(); }
-      drawPlates(ctx, b, iron, ironL, brass);
-      const glow = 0.6 + 0.4 * Math.sin(clock * (b.angry ? 14 : 6));
-      ctx.fillStyle = `rgba(255,${b.angry ? 70 : 140},40,${glow})`;
-      ctx.shadowColor = '#ff7a2a'; ctx.shadowBlur = 25;
-      roundRect(ctx, -50, -200, 56, 46, 10); ctx.fill();
-      ctx.shadowBlur = 0;
-      drawOpenClock(ctx, b, clockAt);
-      // the door, swung out
-      if (b.open > 0) { ctx.fillStyle = '#6f7684'; ctx.save(); ctx.translate(-52, -200); ctx.rotate(-1.1); roundRect(ctx, -6, 0, 12, 48, 4); ctx.fill(); ctx.restore(); }
-      ctx.strokeStyle = '#25272c'; ctx.lineWidth = 3;
-      for (let i = 1; i < 4; i++) { ctx.beginPath(); ctx.moveTo(-50 + i * 14, -200); ctx.lineTo(-50 + i * 14, -154); ctx.stroke(); }
-      gear(ctx, 42, -180, 22, 9, clock * (b.angry ? 5 : 2), brass);
-      ctx.fillStyle = iron; ctx.beginPath(); ctx.arc(10, -268, 36, Math.PI, Math.PI * 2); ctx.fill();
-      ctx.fillRect(-26, -268, 72, 24);
-      ctx.fillStyle = '#25272c'; ctx.fillRect(-14, -266, 60, 10);
-      ctx.fillStyle = stunned ? '#ffe18a' : '#ff3a2a'; ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 14;
-      if (stunned) { ctx.font = '700 16px system-ui'; ctx.textAlign = 'center'; ctx.fillText('x  x', 18, -256); }
-      else ctx.fillRect(8 + (b.action === 'aim' ? 14 : 0), -265, 26, 7);
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = brass; ctx.beginPath(); ctx.moveTo(4, -304); ctx.lineTo(14, -326); ctx.lineTo(24, -304); ctx.fill();
-      ctx.save();
-      ctx.translate(76, -210);
-      ctx.rotate(armA);
-      windGlow(ctx, 100);
-      ctx.fillStyle = raised ? (sp > 0.75 && Math.floor(clock * 16) % 2 === 0 ? '#ffd0b0' : `rgb(${58 + Math.round(150 * sp)},61,68)`) : '#3a3d44';
-      roundRect(ctx, -14, -14, 110, 30, 12); ctx.fill();
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = brass; ctx.fillRect(90, -18, 14, 38);
-      if (b.action === 'aim') { ctx.fillStyle = `rgba(255,150,60,${0.5 + 0.5 * Math.sin(clock * 20)})`; ctx.beginPath(); ctx.arc(108, 1, 10, 0, Math.PI * 2); ctx.fill(); }
-      ctx.restore();
-      ctx.save();
-      ctx.translate(-70, -205);
-      ctx.rotate(swipe ? (raised ? -2.2 * sp : 0.4) : 0.35 + Math.sin(b.t * 3) * 0.05);
-      ctx.fillStyle = '#3d414a'; roundRect(ctx, -12, -10, 26, 120, 12); ctx.fill();
-      gear(ctx, 0, 120, 26, 8, clock * 3, brass);
-      ctx.restore();
-    }
-    if (stunned) {
-      for (let i = 0; i < 3; i++) {
-        const a = clock * 4 + (i * Math.PI * 2) / 3;
-        ctx.fillStyle = '#ffe18a'; ctx.font = '700 22px system-ui'; ctx.textAlign = 'center';
-        ctx.fillText('★', 10 + Math.cos(a) * 46, -340 + Math.sin(a) * 12);
-      }
-    }
-    ctx.restore();
-    if (g.giant.invisible && b.action !== 'fall' && b.action !== 'enter') question(ctx, b.x, b.y - BOSS_H - 70, clock);
-    // fair warning: a red "!" as an attack winds up
-    const warn = (b.action === 'swipe' && !b.struck) || b.action === 'crouch' || (b.action === 'aim' && b.t < 0.35);
-    if (warn) {
-      const flash = Math.floor(clock * 10) % 2 === 0;
-      ctx.save(); ctx.translate(b.x, b.y - BOSS_H - 90 + (b.action === 'crouch' ? 24 : 0));
-      ctx.fillStyle = flash ? '#ff3a2a' : '#ffffff'; ctx.strokeStyle = '#2a1010'; ctx.lineWidth = 6;
-      ctx.font = '900 56px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.strokeText('!', 0, 0); ctx.fillText('!', 0, 0);
-      ctx.restore();
-    }
-  }
-
-  /** The dragon: red, winged, glowing-eyed; its fire on the ground (with a warning glow first), a GRAB! when in reach. */
-  function drawDragon(ctx: CanvasRenderingContext2D, d: Dragon) {
-    // the fire: a glow on the ground while it draws breath, then a strip of flames
-    if (d.action === 'breathe') {
-      const span = fireSpan(d);
-      if (!span) {
-        const a = 0.25 + 0.25 * Math.sin(clock * 12);
-        ctx.fillStyle = `rgba(255,120,40,${a})`; ctx.fillRect(d.fireX - 130, GROUND - 8, 260, 12);
-      } else {
-        for (let i = 0; i < 14; i++) {
-          const fx = span[0] + (i / 13) * (span[1] - span[0]);
-          const h = 60 + 40 * Math.abs(Math.sin(clock * 9 + i * 1.7));
-          const gr = ctx.createLinearGradient(fx, GROUND, fx, GROUND - h);
-          gr.addColorStop(0, 'rgba(255,220,90,.95)'); gr.addColorStop(0.5, 'rgba(255,110,30,.85)'); gr.addColorStop(1, 'rgba(200,40,20,0)');
-          ctx.fillStyle = gr; ctx.beginPath(); ctx.moveTo(fx - 18, GROUND); ctx.quadraticCurveTo(fx, GROUND - h * 1.1, fx + 18, GROUND); ctx.fill();
-        }
-        // the breath itself, from its mouth to the ground
-        ctx.strokeStyle = 'rgba(255,140,40,.55)'; ctx.lineWidth = 26; ctx.lineCap = 'round';
-        ctx.beginPath(); ctx.moveTo(d.x + d.face * 120, d.y - 30); ctx.lineTo(d.fireX, GROUND - 30); ctx.stroke();
-      }
-    }
-    const down = d.action === 'grounded';
-    const fallTilt = d.action === 'fall' ? Math.min(1.2, d.t * 0.7) : 0;
-    ctx.save();
-    ctx.translate(d.x, d.y);
-    ctx.rotate(fallTilt * d.face);
-    ctx.scale(d.face, 1);
-    const hurt = d.hurtT > 0;
-    const red = hurt ? '#ffd0c0' : d.angry ? '#c0281c' : '#a8321e', dark = hurt ? '#ffb0a0' : '#6e1e12', belly = '#e8b060';
-    const flap = down ? 0.2 : Math.sin(clock * (d.action === 'swoop' ? 14 : 7));
-    if (puppetReady('dragon')) {
-      // ---- the painted dragon (puppets.ts): wings beat about their roots, the tail sways, the head bobs on its neck ----
-      const tint = hurt ? 'white' : null;
-      const wingAt = (src: CanvasImageSource, rx: number, ry: number, w: number, lift: number) => {
-        ctx.save(); ctx.translate(rx, ry); ctx.rotate(lift); ctx.scale(-1, 1);
-        ctx.drawImage(src, -8, -w * 0.5 * 0.66, w, w * 0.5);
-        ctx.restore();
-      };
-      const lift = down ? 0.05 : 0.15 + 0.6 * (0.5 + 0.5 * flap);
-      wingAt(part('dragon', 'wing', hurt ? 'white' : 'dark')!, -8, -36, 160, lift + 0.15);
-      ctx.save(); ctx.translate(-34, down ? 34 : 22); ctx.rotate(Math.sin(clock * 3) * 0.08 + (down ? 0.2 : 0)); ctx.scale(-1, 1);
-      ctx.drawImage(part('dragon', 'tail', tint)!, -16, -76, 236, 131);
-      ctx.restore();
-      const hx = 112, hy = down ? 18 : -54 + Math.sin(clock * 2) * 8;
-      ctx.strokeStyle = hurt ? '#ffd0c0' : '#b5402f'; ctx.lineWidth = 30; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(50, -10); ctx.quadraticCurveTo(100, -30, hx, hy + 8); ctx.stroke();
-      ctx.drawImage(part('dragon', 'body', tint)!, -105, -84, 210, 176);
-      ctx.drawImage(part('dragon', 'head', tint)!, hx - 22, hy - 50, 104, 83);
-      if (down) for (let i = 0; i < 3; i++) { const a = clock * 4 + (i * Math.PI * 2) / 3; ctx.fillStyle = '#ffe18a'; ctx.font = '700 20px system-ui'; ctx.textAlign = 'center'; ctx.fillText('★', hx + 30 + Math.cos(a) * 40, hy - 60 + Math.sin(a) * 10); }
-      if (d.action === 'breathe' && d.t < 0.9 && Math.random() < 0.4) parts.puff(d.x + d.face * (hx + 78), d.y + hy + 8, '#5a4a44', 8, 0.8);
-      wingAt(part('dragon', 'wing', tint)!, 14, -30, 196, lift);
-      ctx.restore();
-      if (isLow(d) && Math.abs(d.x - g.giant.x) < 240) outlined(ctx, 'GRAB! (K)', d.x, d.y - DRAGON.h, '900 34px system-ui, sans-serif', '#ffd04a');
-      return;
-    }
-    // the far wing
-    ctx.fillStyle = dark;
-    ctx.beginPath(); ctx.moveTo(-10, -30); ctx.lineTo(-70, -30 - 110 * (0.5 + 0.5 * flap)); ctx.lineTo(-130, -20 - 60 * flap); ctx.lineTo(-40, 0); ctx.closePath(); ctx.fill();
-    // tail
-    ctx.strokeStyle = red; ctx.lineWidth = 18; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(-60, 10); ctx.quadraticCurveTo(-140, 40 + Math.sin(clock * 3) * 20, -200, down ? 60 : 10); ctx.stroke();
-    ctx.fillStyle = dark; ctx.beginPath(); ctx.moveTo(-200, (down ? 60 : 10) - 14); ctx.lineTo(-232, down ? 60 : 10); ctx.lineTo(-200, (down ? 60 : 10) + 14); ctx.fill();
-    // body and belly
-    ctx.fillStyle = red; ctx.beginPath(); ctx.ellipse(0, 0, 95, 52, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = belly; ctx.beginPath(); ctx.ellipse(10, 20, 70, 26, 0, 0, Math.PI); ctx.fill();
-    // legs
-    ctx.fillStyle = dark;
-    for (const lx of [-40, 40]) { ctx.beginPath(); ctx.ellipse(lx, 45, 16, down ? 14 : 22, 0, 0, Math.PI * 2); ctx.fill(); }
-    // neck and head
-    ctx.strokeStyle = red; ctx.lineWidth = 34;
-    const hx = 120, hy = down ? 10 : -60 + Math.sin(clock * 2) * 8;
-    ctx.beginPath(); ctx.moveTo(60, -20); ctx.quadraticCurveTo(110, -40, hx, hy); ctx.stroke();
-    ctx.fillStyle = red; ctx.beginPath(); ctx.ellipse(hx + 10, hy, 42, 26, 0.15, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = dark;
-    ctx.beginPath(); ctx.moveTo(hx - 10, hy - 20); ctx.lineTo(hx - 30, hy - 56); ctx.lineTo(hx + 4, hy - 26); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(hx + 6, hy - 22); ctx.lineTo(hx - 4, hy - 60); ctx.lineTo(hx + 20, hy - 24); ctx.fill();
-    // eyes: glowing, or dizzy crosses when it is down
-    if (down) {
-      ctx.strokeStyle = '#ffe18a'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(hx + 12, hy - 10); ctx.lineTo(hx + 22, hy); ctx.moveTo(hx + 22, hy - 10); ctx.lineTo(hx + 12, hy); ctx.stroke();
-      for (let i = 0; i < 3; i++) { const a = clock * 4 + (i * Math.PI * 2) / 3; ctx.fillStyle = '#ffe18a'; ctx.font = '700 20px system-ui'; ctx.textAlign = 'center'; ctx.fillText('★', hx + Math.cos(a) * 40, hy - 50 + Math.sin(a) * 10); }
-    } else {
-      ctx.fillStyle = d.action === 'breathe' && d.t < 0.9 ? '#fff6a0' : '#ffd84a'; ctx.shadowColor = '#ffb347'; ctx.shadowBlur = 14;
-      ctx.beginPath(); ctx.ellipse(hx + 18, hy - 6, 7, 5, 0, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
-    }
-    // smoke from its nose while it draws breath
-    if (d.action === 'breathe' && d.t < 0.9 && Math.random() < 0.4) parts.puff(d.x + d.face * (hx + 50), d.y + hy, '#5a4a44', 8, 0.8);
-    // the near wing
-    ctx.fillStyle = red;
-    ctx.beginPath(); ctx.moveTo(10, -30); ctx.lineTo(-30, -30 - 140 * (0.5 + 0.5 * flap)); ctx.lineTo(-100, -10 - 80 * flap); ctx.lineTo(-10, 0); ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = dark; ctx.lineWidth = 3; ctx.stroke();
-    ctx.restore();
-    // in reach while swooping low: tell him what to do
-    if (isLow(d) && Math.abs(d.x - g.giant.x) < 240) outlined(ctx, 'GRAB! (K)', d.x, d.y - DRAGON.h, '900 34px system-ui, sans-serif', '#ffd04a');
-  }
-
   function drawHud(ctx: CanvasRenderingContext2D) {
     const gi = g.giant;
     bar(ctx, 20, 18, 300, 'Strength', gi.hp, gi.max, gi.hp < 30 ? '#e2533a' : '#e8913a', gi.hurtT > 0.45);
@@ -1726,7 +1135,7 @@ export function makeView(audio: GameAudio | null, voice: Voice | null = null): R
   return {
     onEvent, draw,
     setDrawings(d) { drawings = d; },
-    setClips(c) { clips = c; },
+    setClips(c) { sfx.setClips(c); },
     setSkin(s) { skin = s; },
     setPainted,
     setKeyStrip(on) { keyStrip = on; },
