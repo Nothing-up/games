@@ -31,12 +31,7 @@ function phi(z: number): number {
   return 0.5 * (1 + (z < 0 ? -e : e));
 }
 
-/** A number in [0, 1) from two integers and a seed, the same every time. */
-function hash(a: number, b: number, s: number): number {
-  let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35) ^ Math.imul(s, 0x27d4eb2f);
-  h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12;
-  return (h >>> 0) / 4294967296;
-}
+import { hash2d as hash } from '../../engine/rng.ts';
 /** Smooth value noise, about one bump a tile. */
 function noise(x: number, y: number, s: number): number {
   const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;

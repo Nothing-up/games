@@ -203,13 +203,11 @@ export interface Game {
 }
 
 // ---- small helpers -----------------------------------------------------------------------------------------------
+import { mulberry32Value } from '../engine/rng.ts';
+
 function rand(g: Game): number {
-  // mulberry32
   g.seed = (g.seed + 0x6d2b79f5) | 0;
-  let t = g.seed;
-  t = Math.imul(t ^ (t >>> 15), t | 1);
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  return mulberry32Value(g.seed);
 }
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const sign = (v: number): 1 | -1 => (v < 0 ? -1 : 1);

@@ -88,3 +88,45 @@ export function readGamepad(actions: ActionSpec[]): Set<string> | null {
 export const MOVE_LEFT: ActionSpec = { id: 'left', label: '◀', keys: ['ArrowLeft', 'KeyA'], buttons: [14], stick: 'left', pad: 'left' };
 export const MOVE_RIGHT: ActionSpec = { id: 'right', label: '▶', keys: ['ArrowRight', 'KeyD'], buttons: [15], stick: 'right', pad: 'left' };
 export const JUMP: ActionSpec = { id: 'jump', label: 'Jump', keys: ['ArrowUp', 'KeyW', 'Space'], buttons: [0, 12], pad: 'right' };
+
+/** Standard gamepad button indices shared by RTS and strategy views. */
+export const BTN = {
+  A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, LT: 6, RT: 7,
+  BACK: 8, START: 9, L3: 10, R3: 11, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15,
+} as const;
+
+/** Squared stick tilt past a deadzone so small tilts are fine and full tilts are fast. */
+export function tilt(v: number, dead = 0.18): number {
+  const a = Math.abs(v);
+  if (a < dead) return 0;
+  const k = Math.min(1, (a - dead) / (1 - dead));
+  return Math.sign(v) * k * k;
+}
+
+/** Analogue trigger zoom rate (`RT - LT`) with deadzone, in `[-1, 1]`. */
+export function triggerZoom(raw: PadRaw, dead = 0.1): number {
+  const rt = raw.values[BTN.RT] ?? (raw.buttons[BTN.RT] ? 1 : 0);
+  const lt = raw.values[BTN.LT] ?? (raw.buttons[BTN.LT] ? 1 : 0);
+  const z = rt - lt;
+  return Math.abs(z) < dead ? 0 : z;
+}
+
+/** Tracks button hold / press / release edges across frames. */
+export class PadEdges {
+  private prev: boolean[] = [];
+
+  reset(): void {
+    this.prev = [];
+  }
+
+  sample(buttons: readonly boolean[]): { held: Set<number>; down: Set<number>; up: Set<number> } {
+    const held = new Set<number>(), down = new Set<number>(), up = new Set<number>();
+    buttons.forEach((b, i) => {
+      if (b) held.add(i);
+      if (b && !this.prev[i]) down.add(i);
+      if (!b && this.prev[i]) up.add(i);
+    });
+    this.prev = buttons.slice();
+    return { held, down, up };
+  }
+}

@@ -16,7 +16,7 @@ import { Particles, bar, outlined, roundRect, stone } from '../engine/kit.ts';
 import { Spring, Squash, breathe, easeInOut, easeOut, easeOutBack, strike } from '../engine/tween.ts';
 import { drawFit, part, puppetReady } from '../rockgiant/puppets.ts';
 import { SKINS } from '../rockgiant/skins.ts';
-import { ComicWords, type Prio } from '../rockgiant/words.ts';
+import { ComicWords, type Prio } from '../engine/words.ts';
 import {
   CHARGE_TIME, DOCK_EDGE, FLOAT_LIFE, GIANT_H, GROUND, H, INKY, ROAR_FULL, SEA_Y, W, WAVES, afloat, flagship, inSight, roarFull, shipBox,
   type Building, type Foe, type Harbour, type HarbourEvent, type Ship, type Thing,

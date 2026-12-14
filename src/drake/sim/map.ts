@@ -17,15 +17,14 @@ export interface GameMap {
   version: number; // bumps when blocking changes, so cached routes are thrown away
 }
 
+import { mulberry32Value } from '../../engine/rng.ts';
+
 /** Small seeded generator (mulberry32) used for map building; the sim keeps its own seed in state. */
 export function makeRng(seed: number) {
   let s = seed >>> 0 || 1588;
   return () => {
     s = (s + 0x6d2b79f5) >>> 0;
-    let t = s;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    return mulberry32Value(s);
   };
 }
 

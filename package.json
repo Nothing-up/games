@@ -4,23 +4,33 @@
   "private": true,
   "description": "Nothing Up — browser games engine, cartridges (Drake, Masaq Risk, Rock Giant, Kraken, Harbour), and simulation tests",
   "type": "module",
-  "main": "./dist/index.js",
+  "main": "./index.ts",
   "types": "./index.ts",
   "exports": {
     ".": {
       "types": "./index.ts",
-      "default": "./dist/index.js"
+      "default": "./index.ts"
     },
     "./package.json": "./package.json",
     "./*": {
       "types": "./src/*.ts",
-      "default": "./dist/src/*.js"
+      "default": "./src/*.ts"
     }
   },
   "scripts": {
-    "test": "node --test 'tests/drake/*.test.ts'",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test 'tests/**/*.test.ts'",
     "new-game": "node scripts/new-game.mjs",
     "drake:plays": "node scripts/drake-plays.ts",
     "games:plays": "node scripts/game-plays.ts"
+  },
+  "dependencies": {
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2"
+  },
+  "devDependencies": {
+    "@types/topojson-client": "^3.1.5",
+    "typescript": "^5.7.0"
   }
 }

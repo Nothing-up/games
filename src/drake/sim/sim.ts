@@ -2,6 +2,7 @@
  * Drake's World: the simulation object. Holds the plain-data `State` plus the caches built from it (tile map,
  * routes, id lookup, neighbour grid, fog). No screen, no sound: it reports what happened as `events`.
  */
+import { mulberry32Value } from '../../engine/rng.ts';
 import { BUILDINGS, DAMAGE_TABLE, KEEP_LINE, MAX_CAP, UNITS, UPGRADES, WORKER_CARGO, buildingName, satisfies, unitName } from './defs.ts';
 import type { GameMap } from './map.ts';
 import { buildMap, centreOf, isLandTile, isWaterTile, setBlock, tileIdx } from './map.ts';
@@ -59,10 +60,7 @@ export class Sim {
   // ---- basics ----------------------------------------------------------------------------------------------
   rand(): number {
     this.s.rng = (this.s.rng + 0x6d2b79f5) >>> 0;
-    let t = this.s.rng;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    return mulberry32Value(this.s.rng);
   }
   emit(e: SimEvent) { this.events.push(e); }
   toast(text: string) { this.emit({ t: 'toast', text }); }

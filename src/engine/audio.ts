@@ -193,11 +193,17 @@ export interface Song {
   bpm: number;
   tracks: ({ kind: 'melody'; wave: OscillatorType; vol: number; steps: string } | { kind: 'drums'; vol: number; steps: string })[];
 }
-const NOTE: Record<string, number> = { C: 0, 'C#': 1, D: 2, 'D#': 3, E: 4, F: 5, 'F#': 6, G: 7, 'G#': 8, A: 9, 'A#': 10, B: 11 };
+const NOTE: Record<string, number> = {
+  C: 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3, E: 4, Fb: 4,
+  'E#': 5, F: 5, 'F#': 6, Gb: 6, G: 7, 'G#': 8, Ab: 8,
+  A: 9, 'A#': 10, Bb: 10, B: 11, Cb: 11,
+};
 export function noteFreq(n: string): number {
-  const m = /^([A-G]#?)(\d)$/.exec(n);
+  const m = /^([A-G][#b]?)(\d)$/.exec(n);
   if (!m) return 0;
-  return 440 * 2 ** ((NOTE[m[1]] + (Number(m[2]) + 1) * 12 - 69) / 12);
+  const semi = NOTE[m[1]];
+  if (semi === undefined) return 0;
+  return 440 * 2 ** ((semi + (Number(m[2]) + 1) * 12 - 69) / 12);
 }
 
 export class Music {

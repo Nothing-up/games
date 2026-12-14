@@ -43,12 +43,11 @@ export const ACKS: Record<AckClass, Record<AckKind, string[]>> = {
 /** Who answers for each class: the name the voice script gives a voice to. */
 export const ACK_SPEAKER: Record<AckClass, string> = { worker: 'Bosun', small: 'Gunner', large: 'Gunner', troop: 'Sergeant', hero: 'Drake' };
 
+import { fnv1a } from '../../engine/rng.ts';
+
 /** A line's id: FNV-1a over the speaker and the words, as 8 hex digits. */
 export function lineId(who: string, text: string): string {
-  let h = 0x811c9dc5;
-  const s = who + '|' + text;
-  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
-  return (h >>> 0).toString(16).padStart(8, '0');
+  return fnv1a(who + '|' + text).toString(16).padStart(8, '0');
 }
 
 /** The ids of one class's answers of one kind, for picking one at random. */

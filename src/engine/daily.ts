@@ -12,12 +12,7 @@ export function todayKey(now: Date = new Date()): string {
   return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
 }
 
-/** A small, steady hash of a string (FNV-1a). */
-function hash(s: string): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
-  return h >>> 0;
-}
+import { fnv1a as hash } from './rng.ts';
 
 /**
  * Today's pick from a game's surprises: the same for the whole day, and never the same as yesterday's (when there is
