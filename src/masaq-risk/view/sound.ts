@@ -88,8 +88,6 @@ const TENSE_SCORE: Song = {
 
 export class MasaqSound {
   private audio: GameAudio;
-  private decoded = new Map<string, AudioBuffer>();
-  private pendingRaw = new Map<string, ArrayBuffer>();
   private mood: MusicMood = 'calm';
   private woken = false;
   voiceEnabled = false;
@@ -98,12 +96,7 @@ export class MasaqSound {
     this.audio = new GameAudio({ headless: opts.headless });
     this.audio.muted = Boolean(opts.muted);
     this.voiceEnabled = Boolean(opts.voice);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (document.hidden) this.audio.suspend();
-        else if (!this.audio.muted) this.audio.resume();
-      });
-    }
+    this.audio.autoVisibility();
   }
 
   get muted(): boolean {
@@ -116,7 +109,6 @@ export class MasaqSound {
     this.audio.wake();
     if (!this.woken) {
       this.woken = true;
-      this.decodePending();
       if (!this.audio.muted && this.mood !== 'off') {
         this.applyMood(this.mood);
       }
@@ -125,30 +117,11 @@ export class MasaqSound {
 
   /** Receive optional MP3 ArrayBuffers streamed by MasaqRiskFrame.tsx over postMessage. */
   ingestSoundPack(pack: Record<string, ArrayBuffer>) {
-    for (const [key, buf] of Object.entries(pack)) {
-      if (buf && buf.byteLength > 0) this.pendingRaw.set(key, buf);
-    }
-    if (this.audio.ctx) this.decodePending();
-  }
-
-  private decodePending() {
-    const ctx = this.audio.ctx;
-    if (!ctx || this.pendingRaw.size === 0) return;
-    for (const [key, buf] of this.pendingRaw.entries()) {
-      this.pendingRaw.delete(key);
-      void ctx
-        .decodeAudioData(buf.slice(0))
-        .then((decoded) => this.decoded.set(key, decoded))
-        .catch(() => {
-          /* synth fallback handles missing/undecodable buffers */
-        });
-    }
+    this.audio.ingestBuffers(pack);
   }
 
   private playSample(key: string, gain = 0.25, rate = 1): boolean {
-    const buf = this.decoded.get(key);
-    if (!buf) return false;
-    return Boolean(this.audio.playBuffer(buf, { gain, rate }));
+    return Boolean(this.audio.play(key, { gain, rate }));
   }
 
   setMuted(m: boolean) {
@@ -331,25 +304,10 @@ export class MasaqSound {
 
   /** Speak a short dispatch or envoy pitch with automatic music/SFX ducking. */
   speak(text: string, accent: 'au' | 'us' = 'au') {
-    if (this.audio.headless || this.audio.muted || !this.voiceEnabled) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const clean = text.replace(/[“”"']/g, '').trim();
-    if (!clean) return;
-    try {
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(clean);
-      u.lang = accent === 'au' ? 'en-AU' : 'en-US';
-      u.rate = accent === 'au' ? 0.96 : 1.02;
-      const voices = window.speechSynthesis.getVoices?.() || [];
-      const match =
-        voices.find((v) => v.lang.toLowerCase().startsWith(accent === 'au' ? 'en-au' : 'en-us')) ||
-        voices.find((v) => v.lang.toLowerCase().startsWith('en'));
-      if (match) u.voice = match;
-      const estSec = Math.max(1.8, Math.min(9, clean.length * 0.065));
-      this.audio.duck(estSec);
-      window.speechSynthesis.speak(u);
-    } catch {
-      /* ignore speech errors */
-    }
+    if (!this.voiceEnabled) return;
+    this.audio.speakText(text, {
+      lang: accent === 'au' ? 'en-AU' : 'en-US',
+      rate: accent === 'au' ? 0.96 : 1.02,
+    });
   }
 }

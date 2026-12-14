@@ -105,7 +105,49 @@ export class GameAudio {
   /** Quiet while the tab is hidden, and back after. */
   suspend() { void this.ctx?.suspend(); this.music.pause(); }
   resume() { void this.ctx?.resume(); this.music.unpause(); }
+  /** Wire document `visibilitychange` to suspend/resume audio automatically. */
+  autoVisibility() {
+    if (typeof document === 'undefined' || this.headless) return;
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.suspend();
+      else if (!this.muted) this.resume();
+    });
+  }
   close() { this.music.stop(); if (this.duckTimer) clearTimeout(this.duckTimer); void this.ctx?.close(); this.ctx = null; }
+
+  /** Ingest pre-fetched ArrayBuffers (e.g. streamed over postMessage) into the same decode cache as `load()`. */
+  ingestBuffers(pack: Record<string, ArrayBuffer>) {
+    if (this.headless) return;
+    for (const [key, buf] of Object.entries(pack)) {
+      if (!buf || buf.byteLength <= 0) continue;
+      this.raw.set(key, Promise.resolve(buf));
+      if (this.ctx) this.decode(key);
+    }
+  }
+
+  /** Speak plain text via browser speechSynthesis with automatic music/SFX ducking. */
+  speakText(text: string, opts: { lang?: string; rate?: number } = {}) {
+    if (this.headless || this.muted || !hasWindow || !('speechSynthesis' in window)) return;
+    const clean = text.replace(/[“”"']/g, '').trim();
+    if (!clean) return;
+    const lang = opts.lang || 'en-AU';
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(clean);
+      u.lang = lang;
+      u.rate = opts.rate ?? 0.96;
+      const voices = window.speechSynthesis.getVoices?.() || [];
+      const prefix = lang.toLowerCase();
+      const match =
+        voices.find((v) => v.lang.toLowerCase().startsWith(prefix)) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith(prefix.split('-')[0]));
+      if (match) u.voice = match;
+      this.duck(Math.max(1.8, Math.min(9, clean.length * 0.065)));
+      window.speechSynthesis.speak(u);
+    } catch {
+      /* ignore speech errors */
+    }
+  }
 
   /** Fetch a sound now (it decodes once sound is woken). `then` runs when it is ready to play. */
   load(key: string, url: string, then?: () => void) {
